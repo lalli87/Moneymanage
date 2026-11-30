@@ -23,6 +23,7 @@ on:
 
 permissions:
   contents: write
+  actions: write
 
 concurrency:
   group: android-app
@@ -100,3 +101,15 @@ jobs:
           releaseFiles: MoneyBook-play.aab
           track: internal
           status: completed
+      - name: Clean up old builds (keep the newest 2 app releases, remove stored artifacts)
+        if: always()
+        env:
+          GH_TOKEN: ${{ github.token }}
+          REPO: ${{ github.repository }}
+        run: |
+          gh api "repos/$REPO/releases?per_page=100" -q '[.[] | select(.tag_name | startswith("capapp-"))] | sort_by(.created_at) | reverse | .[2:][] | "\(.id) \(.tag_name)"' | while read -r id tag; do
+            echo "Deleting release $tag"; gh api -X DELETE "repos/$REPO/releases/$id" || true
+          done
+          gh api "repos/$REPO/actions/artifacts?per_page=100" -q '.artifacts[] | .id' | while read -r id; do
+            echo "Deleting artifact $id"; gh api -X DELETE "repos/$REPO/actions/artifacts/$id" || true
+          done
