@@ -337,12 +337,14 @@ export function balances(s, asOf = todayStr()) {
   const b = {};
   for (const a of live(s, 'accounts')) b[a.id] = +a.opening || 0;
   const add = (id, v) => { if (id in b) b[id] += v; };
+  // Each side counts from the day it posted to that account when a statement told us (t.posted), else its date.
+  const on = (t, id) => (t.posted?.[id] || t.date) <= asOf;
   for (const t of live(s, 'transactions')) {
     if (t.date > asOf) continue; // scheduled: not yet real
     const a = +t.amount || 0;
-    if (t.type === 'income') add(t.accountId, a);
-    else if (t.type === 'expense' || t.type === 'mortgage') add(t.accountId, -a);
-    else if (t.type === 'transfer') { add(t.accountId, -a); add(t.toAccountId, a); }
+    if (t.type === 'income') { if (on(t, t.accountId)) add(t.accountId, a); }
+    else if (t.type === 'expense' || t.type === 'mortgage') { if (on(t, t.accountId)) add(t.accountId, -a); }
+    else if (t.type === 'transfer') { if (on(t, t.accountId)) add(t.accountId, -a); if (on(t, t.toAccountId)) add(t.toAccountId, a); }
   }
   const { bal } = mortgageSplits(s, asOf);
   for (const m of live(s, 'mortgages')) if (m.accountId in b) b[m.accountId] = -bal[m.id];

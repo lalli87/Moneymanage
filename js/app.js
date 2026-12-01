@@ -9,6 +9,7 @@ import * as Cx from './crypto.js';
 import * as N from './native.js';
 import * as A from './ai.js';
 import * as PB from './prices.js';
+import * as RC from './reconcile.js';
 
 // ---------- globals ----------
 let S;                                   // synced app state
@@ -431,7 +432,7 @@ function viewAccounts() {
 // MoneyBook's Google app ID (identifies the app to Google — not a password or secret). Built in so any
 // device can just "Sign in with Google".
 const DEFAULT_CLIENT_ID = '722129310507-76tm17i5h6hshidt7siftlrggthrk4ed.apps.googleusercontent.com';
-const APP_VERSION = '2026.11.18-a';
+const APP_VERSION = '2026.11.30-a';
 function viewMore() {
   const item = (act, icon, t, sub = '') => `<div class="li" data-act="${act}"><span style="font-size:20px">${icon}</span><div class="grow">${t}${sub ? `<small>${sub}</small>` : ''}</div><span class="chev">›</span></div>`;
   const nm = M.live(S, 'mortgages').length, nr = M.live(S, 'recurring').length, nl = M.live(S, 'rules').length;
@@ -1556,6 +1557,8 @@ function importStatement() {
   };
 }
 
+// Duplicate reasons where importing means correcting what's in the app rather than adding a copy.
+const FIXES = new Set(['scheduled', 'amount', 'elsewhere']);
 function importReview(ctx) {
   const st = { flip: false, rows: [] };
   const accFor = (b, r) => (b.sectionAcc && r.section && b.sectionAcc[r.section]) || b.accountId;
@@ -1564,7 +1567,7 @@ function importReview(ctx) {
     ctx.batches.forEach((b, bi) => {
       const parsed = b.kind === 'csv' ? I.parseCsvRows(b.table, I.accountKind(S, b.accountId), b.name).rows : b.rows.map(r => ({ ...r }));
       for (const r of parsed) {
-        r.bi = bi; r.accountId = accFor(b, r);
+        r.bi = bi; r.accountId = accFor(b, r); r.stmt = b.meta?.statementDate || b.meta?.periodEnd || undefined;
         r.dir = I.resolveDir(r, I.accountKind(S, r.accountId), b.meta?.kind);
         if (st.flip) r.dir = r.dir === 'out' ? 'in' : 'out';
       }
@@ -1587,7 +1590,7 @@ function importReview(ctx) {
       }
     }
     I.markDuplicates(S, rows);
-    rows.forEach(r => (r.on = (!r.dup || r.dup.reason === 'scheduled') && !r.pending && !!r.accountId));
+    rows.forEach(r => (r.on = (!r.dup || FIXES.has(r.dup.reason)) && !r.pending && !!r.accountId));
     st.rows = rows;
   }
   function bankCategory(label, type) {
@@ -1597,7 +1600,7 @@ function importReview(ctx) {
   }
   function render() {
     const rows = st.rows, sel = rows.filter(r => r.on);
-    const dups = rows.filter(r => r.dup && r.dup.reason !== 'scheduled').length, upd = rows.filter(r => r.dup?.reason === 'scheduled').length;
+    const dups = rows.filter(r => r.dup && !FIXES.has(r.dup.reason)).length, upd = rows.filter(r => r.dup && FIXES.has(r.dup.reason)).length;
     const multi = new Set(rows.map(r => r.accountId)).size > 1;
     const body = openSheet('Review import', `
       ${ctx.batches.map((b, bi) => `<div class="card" style="margin-bottom:8px">
@@ -1606,7 +1609,7 @@ function importReview(ctx) {
           : `<label style="margin:4px 0 0">Account<select data-b="${bi}">${accountOptions(b.accountId)}</select></label>`}
         ${b.how === 'number' ? `<small>Matched by card/account number.</small>` : b.how === 'signature' ? '<small>Matched from a previous import of this file type.</small>' : b.endings?.length ? `<small>Number ending ${esc(b.endings.join(', '))} — saved to the account you pick, so next time it's automatic.</small>` : ''}
       </div>`).join('')}
-      <div class="hint">${rows.length} found · <b>${dups} duplicate${dups === 1 ? '' : 's'}</b> unticked${upd ? ` · ${upd} will update scheduled entries` : ''}${rows.some(r => r.pending) ? ' · pending items unticked' : ''} · ${sel.length} selected.</div>
+      <div class="hint">${rows.length} found · <b>${dups} duplicate${dups === 1 ? '' : 's'}</b> unticked${upd ? ` · <b>${upd} will correct what's already in MoneyBook</b> (wrong card, amount or a scheduled entry)` : ''}${rows.some(r => r.pending) ? ' · pending items unticked' : ''} · ${sel.length} selected.</div>
       ${ctx.notes.map(n => `<div class="hint">⚠️ ${esc(n)}</div>`).join('')}
       <div class="btnrow" style="padding:0 0 8px"><button class="secondary" id="all">Select all</button><button class="secondary" id="nodup">Untick duplicates</button><button class="secondary" id="flip">Swap in / out</button></div>
       <div class="list" id="rows">${rows.map((r, i) => rowHtml(r, i, multi)).join('') || '<div class="empty">No transactions recognised in these files. Send a sample to have this layout added.</div>'}</div>
@@ -1617,7 +1620,7 @@ function importReview(ctx) {
       build(); render();
     }));
     body.querySelector('#all').onclick = () => { rows.forEach(r => (r.on = !!r.accountId)); render(); };
-    body.querySelector('#nodup').onclick = () => { rows.forEach(r => r.dup && r.dup.reason !== 'scheduled' && (r.on = false)); render(); };
+    body.querySelector('#nodup').onclick = () => { rows.forEach(r => r.dup && !FIXES.has(r.dup.reason) && (r.on = false)); render(); };
     body.querySelector('#flip').onclick = () => { st.flip = !st.flip; build(); render(); };
     body.querySelector('#rows').onchange = e => {
       const i = +e.target.closest('[data-i]')?.dataset.i; const r = rows[i]; if (!r) return;
@@ -1628,7 +1631,10 @@ function importReview(ctx) {
       if (k === 'other') r.other = e.target.value;
       const sc = $('#sheet .sheet-body').scrollTop; render(); $('#sheet .sheet-body').scrollTop = sc;
     };
-    body.querySelector('#go').onclick = () => doImport(rows.filter(r => r.on));
+    body.querySelector('#rows').addEventListener('click', e => {   // "add as a new transaction instead" of correcting
+      const b = e.target.closest('[data-asnew]'); if (!b) return; const r = rows[+b.dataset.asnew]; delete r.dup; r.on = true; render();
+    });
+    body.querySelector('#go').onclick = () => doImport(rows);
   }
   function rowHtml(r, i, multi) {
     const cls = r.type === 'income' ? 'inc' : r.type === 'transfer' ? 'xfer' : 'exp';
@@ -1637,6 +1643,8 @@ function importReview(ctx) {
     if (r.dup?.reason === 'existing') dupText = `⚠️ Duplicate — already in MoneyBook: ${d.date} · ${esc(d.note || txLabel(d))} · ${fmt(d.amount)}`;
     else if (r.dup?.reason === 'batch') dupText = r.type === 'transfer' ? `⚠️ Duplicate — other side of the same transfer (“${esc(r.dup.twin || '')}”) in another file` : `⚠️ Duplicate — same entry is in another file you picked (“${esc(r.dup.twin || '')}”)`;
     else if (r.dup?.reason === 'scheduled') dupText = `🔁 Updates the scheduled “${esc(d.note || '')}” on ${d.date}${Math.abs(d.amount - r.amount) > 0.004 ? ` (${fmt(d.amount)} → ${fmt(r.amount)})` : ''} instead of adding a copy`;
+    else if (r.dup?.reason === 'elsewhere') dupText = `🔀 Already saved on <b>${esc(M.accName(S, r.dup.from))}</b>: ${d.date} · ${esc(d.note || txLabel(d))} — will <b>move it to ${esc(M.accName(S, r.accountId))}</b> instead of adding a copy <button type="button" class="secondary" data-asnew="${i}" style="padding:2px 8px;margin:4px 0 0;font-size:12px">It's a different purchase — add it</button>`;
+    else if (r.dup?.reason === 'amount') dupText = `✏️ Same purchase as “${esc(d.note || '')}” on ${d.date} — amount will change ${fmt(d.amount)} → ${fmt(r.amount)} (statement) <button type="button" class="secondary" data-asnew="${i}" style="padding:2px 8px;margin:4px 0 0;font-size:12px">It's a different purchase — add it</button>`;
     else if (r.pending) dupText = '⏳ Pending at the bank — import it after it posts';
     const typeSel = `<select data-k="type">${['expense', 'income', 'transfer'].map(t => `<option value="${t}" ${t === r.type ? 'selected' : ''}>${cap(t)}</option>`).join('')}</select>`;
     const second = r.type === 'transfer'
@@ -1644,23 +1652,38 @@ function importReview(ctx) {
       : `<select data-k="cat">${categoryOptions(r.type, r.categoryId)}</select>`;
     return `<div class="imp-row ${r.dup || r.pending ? 'dup' : ''} ${r.on ? '' : 'off'}" data-i="${i}">
       <input type="checkbox" data-k="on" ${r.on ? 'checked' : ''} aria-label="Import this row">
-      <div class="imp-main"><div>${esc(r.desc)}</div><small>${r.date}${r.dir === 'in' ? ' · money in' : ''}${multi ? ' · ' + esc(M.accName(S, r.accountId)) : ''}</small></div>
+      <div class="imp-main"><div>${esc(r.desc)}</div><small>${r.date}${r.posted ? ` · posted ${r.posted.slice(5)}` : ''}${r.dir === 'in' ? ' · money in' : ''}${multi ? ' · ' + esc(M.accName(S, r.accountId)) : ''}</small></div>
       <b class="${cls}">${fmt(r.amount)}</b>
-      ${r.on && r.dup?.reason !== 'scheduled' ? `<div class="imp-ctl">${typeSel}${second}</div>` : ''}
+      ${r.on && !FIXES.has(r.dup?.reason) ? `<div class="imp-ctl">${typeSel}${second}</div>` : ''}
       ${dupText ? `<div class="dupnote">${dupText}</div>` : ''}</div>`;
   }
-  function doImport(rows) {
-    const noAcc = rows.filter(r => r.dup?.reason !== 'scheduled' && r.type === 'transfer' && !r.other);
+  function doImport(all) {
+    const rows = all.filter(r => r.on);
+    if (!rows.length && !all.some(r => r.dup?.txnId)) return toast('Nothing selected');
+    const noAcc = rows.filter(r => !FIXES.has(r.dup?.reason) && r.type === 'transfer' && !r.other);
     if (noAcc.length) return toast(`Pick the other account for ${noAcc.length} transfer${noAcc.length > 1 ? 's' : ''} (e.g. which bank paid the card)`, 4500);
-    const missing = rows.filter(r => r.dup?.reason !== 'scheduled' && r.type !== 'transfer' && !r.categoryId).length;
+    const missing = rows.filter(r => !FIXES.has(r.dup?.reason) && r.type !== 'transfer' && !r.categoryId).length;
     if (missing && !confirm(`${missing} selected row(s) have no category yet. Import them as Uncategorized anyway?`)) return;
-    let n = 0, u = 0;
+    let n = 0, u = 0, mv = 0;
+    // Rows already in MoneyBook (unticked duplicates): remember which transaction they are and when they posted.
+    for (const r of all) {
+      if (r.on || r.dup?.reason !== 'existing') continue;
+      const t = M.get(S, 'transactions', r.dup.txnId); if (!t) continue;
+      r.txnId = t.id; const before = JSON.stringify(t.posted || {}); RC.setPosted(t, r.accountId, r.posted || r.date);
+      if (JSON.stringify(t.posted || {}) !== before) M.put(S, 'transactions', t);
+    }
     for (const r of rows) {
-      if (r.dup?.reason === 'scheduled') {           // statement is the truth: correct the auto-posted entry
+      if (r.dup && FIXES.has(r.dup.reason)) {          // statement is the truth: correct what's in the app
         const t = M.get(S, 'transactions', r.dup.txnId); if (!t) continue;
-        Object.assign(t, { amount: r.amount, date: r.date, imported: true }); M.put(S, 'transactions', t); u++; continue;
+        if (r.dup.reason === 'scheduled') Object.assign(t, { amount: r.amount, date: r.date });
+        if (r.dup.reason === 'amount') t.amount = r.amount;
+        if (r.dup.reason === 'elsewhere') { t.accountId = r.accountId; mv++; if (t.categoryId && t.type === 'expense') R.learn(S, r.desc, r.accountId, t.categoryId); }
+        t.imported = true; RC.setPosted(t, r.accountId, r.posted || r.date);
+        M.put(S, 'transactions', t); r.txnId = t.id; if (r.dup.reason !== 'elsewhere') u++; continue;
       }
       const t = { id: M.uid(), type: r.type, date: r.date, amount: r.amount, note: r.desc, desc: '', imported: true };
+      if (r.posted) t.posted = { [r.accountId]: r.posted };
+      r.txnId = t.id;
       if (r.type === 'transfer') {
         if (r.dir === 'out') { t.accountId = r.accountId; t.toAccountId = r.other; } else { t.accountId = r.other; t.toAccountId = r.accountId; }
         R.learnTransfer(S, r.desc, r.accountId, r.other);
@@ -1682,7 +1705,24 @@ function importReview(ctx) {
       if (mt?.plans?.length) { const by = new Map((a.plans || []).map(p => [p.start + '|' + p.original, p])); mt.plans.forEach(p => by.set(p.start + '|' + p.original, p)); a.plans = [...by.values()]; }
       M.put(S, 'accounts', a);
     }
-    closeSheet(); commit(); toast(`Imported ${n} transaction${n === 1 ? '' : 's'}${u ? `, updated ${u} scheduled` : ''}`);
+    commit(); toast(`Imported ${n} transaction${n === 1 ? '' : 's'}${mv ? `, moved ${mv} from the wrong account` : ''}${u ? `, corrected ${u}` : ''}`);
+    // Then check each statement against the app (not for screenshots — those are usually partial lists).
+    const checks = [];
+    ctx.batches.forEach((b, bi) => {
+      if (b.kind === 'image') return;
+      const byAcc = {}; all.filter(r => r.bi === bi && r.accountId).forEach(r => (byAcc[r.accountId] = byAcc[r.accountId] || []).push(r));
+      for (const [acc, rs] of Object.entries(byAcc)) {
+        const mt = b.meta || {}, dates = rs.map(r => r.date).sort(), single = Object.keys(byAcc).length === 1;
+        const a = M.get(S, 'accounts', acc), kind = X.accountKind(S, acc);
+        const to = mt.statementDate || mt.periodEnd || dates[dates.length - 1];
+        const prevStmt = (a?.cycles || []).map(c => c.statementDate).filter(d => d && d < to).sort().pop();
+        const from = mt.periodStart || (prevStmt && M.addDays(prevStmt, 1) >= M.addDays(to, -40) ? M.addDays(prevStmt, 1) : dates[0]);
+        checks.push({ accountId: acc, from, to, stmt: to, file: b.name, onStatement: new Set(rs.map(r => r.txnId).filter(Boolean)), rows: rs.length,
+          stmtBalance: single ? RC.appSign(kind, kind === 'card' ? mt.newBalance : (mt.closingBalance ?? mt.newBalance)) : null,
+          stmtPrev: single ? RC.appSign(kind, mt.prevBalance) : null, kind });
+      }
+    });
+    if (checks.length) statementCheck(checks, 0); else closeSheet();
   }
   function saveSectionLabels(b) {
     for (const [sec, id] of Object.entries(b.sectionAcc)) {
@@ -1692,6 +1732,56 @@ function importReview(ctx) {
     }
   }
   build(); render();
+}
+// ---------- statement check (after every import) ----------
+function statementCheck(checks, idx) {
+  const c = checks[idx], acc = c.accountId, res = RC.check(S, c);
+  const accName = M.accName(S, acc), moved = c.moved || (c.moved = new Set());
+  const bal = c.stmtBalance != null ? `<div class="hero" style="margin:0 0 10px">
+      <small>Balance on ${c.to}</small>
+      <div class="two"><div><small>Statement</small><b>${fmt(Math.abs(c.stmtBalance))}</b></div><div><small>MoneyBook</small><b>${fmt(Math.abs(res.appBalance))}</b></div></div>
+      <div style="margin-top:10px;font-weight:700" class="${Math.abs(res.diff) < 0.01 ? 'inc' : 'exp'}">${Math.abs(res.diff) < 0.01 ? '✅ Balanced' : `Off by ${fmt(Math.abs(res.diff))}`}</div>
+      ${res.prevDiff != null && Math.abs(res.prevDiff) >= 0.01 ? `<small style="margin-top:4px">The opening balance was already off by ${fmt(Math.abs(res.prevDiff))} before this statement — that part comes from an earlier period.</small>` : ''}</div>`
+    : `<div class="hint" style="margin-top:0">This file has no closing balance, so only the transactions are compared.</div>`;
+  const others = M.live(S, 'accounts').filter(a => a.id !== acc && !a.mortgageAccount);
+  const appOnly = res.appOnly.map(({ t, carried, late }) => `<div class="li" style="flex-wrap:wrap" data-ao="${t.id}">
+      <div class="grow">${esc(t.note || txLabel(t))}<small>${t.date}${t.posted?.[acc] ? ` · posted ${t.posted[acc]}` : ''} · ${txLabel(t)}</small></div><b class="${t.type === 'income' ? 'inc' : 'exp'}">${fmt(t.amount)}</b>
+      <div style="flex-basis:100%"><small class="sub2">${carried ? '⏳ Kept from the last statement and still not posted.' : late ? '⏳ Bought near the closing date — probably on the next statement.' : 'Not on this statement: wrong account, entered twice, or never charged?'}</small>
+      <div class="btnrow" style="padding:6px 0 2px;flex-wrap:wrap">
+        <button class="secondary" data-act2="keep">Next statement</button>
+        ${t.type !== 'transfer' ? `<select data-act2="move" style="width:auto;margin:0;padding:6px"><option value="">Move to…</option>${others.map(a => `<option value="${a.id}">${esc(a.name)}</option>`).join('')}</select>` : ''}
+        <button class="secondary" data-act2="edit">Edit</button><button class="danger" data-act2="del">Delete</button></div></div></div>`).join('');
+  const dated = res.matched.filter(t => (t.posted?.[acc] || t.date) !== t.date);
+  const body = openSheet(`Statement check${checks.length > 1 ? ` (${idx + 1}/${checks.length})` : ''}`, `
+    <div class="hint" style="margin-top:0">💳 <b>${esc(accName)}</b> · ${c.from} → ${c.to}<br><small>${esc(c.file)}</small></div>
+    ${bal}
+    <div class="section-title">⚠️ In MoneyBook, not on this statement (${res.appOnly.length})</div>
+    ${res.appOnly.length ? `<div class="list">${appOnly}</div>` : `<div class="hint">None — everything in MoneyBook for this period is on the statement.</div>`}
+    <details class="later"><summary>✅ Matched with the statement (${res.matched.length})${dated.length ? ` · ${dated.length} posted on a different day` : ''}</summary>
+      <div class="list">${res.matched.map(t => `<div class="li"><div class="grow">${esc(t.note || txLabel(t))}<small>you: ${t.date}${(t.posted?.[acc] || t.date) !== t.date ? ` · statement: ${t.posted[acc]}` : ''}</small></div><b>${fmt(t.amount)}</b></div>`).join('') || '<div class="empty">None</div>'}</div></details>
+    <div class="hint">Purchase dates stay as you entered them (for monthly spending); the statement's posting date is saved alongside and used for this card's balance and billing cycle.</div>
+    <div class="sticky-bar"><button class="primary" id="done" style="width:100%">${idx + 1 < checks.length ? 'Done — next statement' : 'Done'}</button></div>`);
+  const t0 = id => M.get(S, 'transactions', id);
+  body.querySelectorAll('[data-ao]').forEach(row => {
+    const t = t0(row.dataset.ao);
+    row.querySelectorAll('[data-act2]').forEach(el => {
+      const kind = el.dataset.act2;
+      const go = () => {
+        if (kind === 'keep') { RC.keepForNext(t, acc, c); M.put(S, 'transactions', t); toast(`Moved to the next statement — counted on ${accName} from ${M.addDays(c.to, 1)}`); }
+        if (kind === 'move') { if (!el.value) return; t.accountId = el.value; RC.setPosted(t, acc, null); M.put(S, 'transactions', t); toast(`Moved to ${M.accName(S, el.value)}`); }
+        if (kind === 'del') { M.remove(S, 'transactions', t.id); buzz('medium'); toast('Deleted · tap to undo', 5000, () => { const x = S.transactions.find(y => y.id === t.id); if (x) { x.deleted = false; M.put(S, 'transactions', x); commit(); statementCheck(checks, idx); } }); }
+        if (kind === 'edit') return editTxn(t, {}, { returnTo: () => statementCheck(checks, idx) });
+        commit(); statementCheck(checks, idx);
+      };
+      if (el.tagName === 'SELECT') el.onchange = go; else el.onclick = go;
+    });
+  });
+  body.querySelector('#done').onclick = () => {
+    for (const t of res.matched) { if (t.checked?.[acc] !== c.stmt) { RC.setChecked(t, acc, c.stmt); RC.setCarry(t, acc, null); M.put(S, 'transactions', t); } }
+    commit();
+    if (idx + 1 < checks.length) return statementCheck(checks, idx + 1);
+    closeSheet(); buzz('success');
+  };
 }
 function upsertCycle(a, c) {
   const list = (a.cycles || []).filter(x => x.statementDate !== c.statementDate);
@@ -2385,21 +2475,23 @@ async function backupsScreen() {
 
 // ---------- account register: Daily / Monthly / Annually ----------
 // Deposit = money into the account, Withdrawal = money out. Balance = balance at the end of the period.
-function accountEntries(id) {
+// byPosted: order by the day each entry posted to this account (statement view), else by purchase date.
+function accountEntries(id, byPosted = false) {
   const a = M.get(S, 'accounts', id); const t0 = today();
+  const day = t => (byPosted ? RC.effDate(t, id) : t.date);
   const list = M.live(S, 'transactions').filter(t => t.date <= t0 && (t.accountId === id || t.toAccountId === id))
-    .sort((x, y) => x.date.localeCompare(y.date) || (x.updatedAt || 0) - (y.updatedAt || 0));
+    .sort((x, y) => day(x).localeCompare(day(y)) || (x.updatedAt || 0) - (y.updatedAt || 0));
   let bal = +a?.opening || 0;
   return list.map(t => {
     const inn = (t.type === 'income' && t.accountId === id) || (t.type === 'transfer' && t.toAccountId === id);
     const v = inn ? +t.amount : -t.amount;
     bal = M.round2(bal + v);
-    return { t, v, bal };
+    return { t, v, bal, d: day(t) };
   });
 }
 function sumPeriod(es, from, to, openBal) {
   let dep = 0, wd = 0, end = openBal;
-  for (const e of es) { if (e.t.date < from) { end = e.bal; continue; } if (e.t.date > to) break; if (e.v > 0) dep += e.v; else wd -= e.v; end = e.bal; }
+  for (const e of es) { if (e.d < from) { end = e.bal; continue; } if (e.d > to) break; if (e.v > 0) dep += e.v; else wd -= e.v; end = e.bal; }
   return { dep: M.round2(dep), wd: M.round2(wd), net: M.round2(dep - wd), end };
 }
 // Credit cards: the billing cycle whose statement closes in month ym ("2026-11") — the day after the previous
@@ -2431,7 +2523,7 @@ function accountDetail(id, view = L.accView || 'daily', anchor, flashId) {
   // Credit cards can be read by calendar month or by billing cycle (remembered per card).
   const canCycle = hasCycle(a), byCycle = canCycle && !!(L.cycleView || {})[id];
   anchor = anchor || (view === 'daily' ? (byCycle ? cycleMonthOf(a, t0) : t0.slice(0, 7)) : t0.slice(0, 4));
-  const es = accountEntries(id), open = +a.opening || 0;
+  const es = accountEntries(id, byCycle), open = +a.opening || 0;
   const tabs = `<div class="seg" id="av">${[['daily', 'Daily'], ['monthly', 'Monthly'], ['annual', 'Annually']].map(([k, l]) => `<button data-v="${k}" class="${view === k ? 'on' : ''}">${l}</button>`).join('')}</div>` +
     (canCycle && view !== 'annual' ? `<div class="seg" id="cy" style="margin-top:-4px"><button data-c="0" class="${byCycle ? '' : 'on'}">📅 Calendar month</button><button data-c="1" class="${byCycle ? 'on' : ''}">💳 Billing cycle</button></div>` : '');
   const head = (label, s) => `<div class="card" style="margin-bottom:8px"><small>Statement ${label}</small>
@@ -2445,8 +2537,8 @@ function accountDetail(id, view = L.accView || 'daily', anchor, flashId) {
     const cb = byCycle && cycleBounds(a, anchor);
     const from = cb ? cb.from : `${anchor}-01`, to = cb ? cb.to : M.ymd(new Date(y, mo, 0));
     const s = sumPeriod(es, from, to, open);
-    const inMonth = es.filter(e => e.t.date >= from && e.t.date <= to);
-    const byDay = {}; inMonth.forEach(e => (byDay[e.t.date] = byDay[e.t.date] || []).push(e));
+    const inMonth = es.filter(e => e.d >= from && e.d <= to);
+    const byDay = {}; inMonth.forEach(e => (byDay[e.d] = byDay[e.d] || []).push(e));
     const title = cb ? `${md(from)} – ${md(to)}${to >= t0 && from <= t0 ? ' · current' : ''}` : `${y} ${MONTHS[mo - 1]}`;
     html = nav(title) + head(cb ? `closes ${to.replace(/-/g, '.')}${to > t0 ? ' (still open)' : ''}` : `${from.replace(/-/g, '.')} ~ ${to.slice(5).replace('-', '.')}`, s) +
       (Object.keys(byDay).sort().reverse().map(d => {

@@ -142,6 +142,8 @@ export function statementMeta(text) {
     new RegExp(String.raw`minimum payment due by\s+` + DTXT, 'i'), new RegExp(String.raw`due date[:\s]*` + DTXT, 'i')], looseDate);
   meta.balanceDue = pick([/balance due\s*\$?\s*([\d,]+\.\d{2})/i, /amount due\d?\s*\$?\s*([\d,]+\.\d{2})/i], money);
   meta.newBalance = pick([/new balance[\s=:$]*([\d,]+\.\d{2})/i, /total balance[\s=+:$]*([\d,]+\.\d{2})/i, /account balance[\s=:$]*([\d,]+\.\d{2})/i], money);
+  meta.prevBalance = pick([/previous (?:statement )?balance[\s=:$]*([\d,]+\.\d{2})/i, /balance from (?:your )?last statement[\s=:$]*([\d,]+\.\d{2})/i, /opening balance[\s=:$]*([\d,]+\.\d{2})/i, /balance forward[\s=:$]*([\d,]+\.\d{2})/i], money);
+  meta.closingBalance = pick([/closing balance[\s=:$]*([\d,]+\.\d{2})/i, /ending balance[\s=:$]*([\d,]+\.\d{2})/i], money);
   meta.minPayment = pick([/(?:total\s+)?minimum payment(?:\s+due)?\s*\d?\s*\$?\s*([\d,]+\.\d{2})/i], money);
   meta.endings = findAllLast4(t);
   return meta;
@@ -209,10 +211,10 @@ export function parseStatement(input, src = '', { negIsOut = false } = {}) {
     }
     // Strip leading reference numbers ("001 Sep 21 …").
     text = text.replace(/^\d{1,4}\s+(?=(?:[A-Za-z]{3,9}\.?\s+\d{1,2}\b|\d{1,2}[/-]))/, '');
-    let rest = text, d1 = parseDate(rest);
+    let rest = text, d1 = parseDate(rest), d2 = null;
     if (d1) {
       rest = rest.slice(d1.len).trim();
-      const d2 = parseDate(rest); if (d2) rest = rest.slice(d2.len).trim();
+      d2 = parseDate(rest); if (d2) rest = rest.slice(d2.len).trim();   // second date = posting date
     }
     const amts = [...rest.matchAll(AMT)].map(m => ({ tok: m[1], idx: m.index }));
     if (!amts.length) {
@@ -244,7 +246,7 @@ export function parseStatement(input, src = '', { negIsOut = false } = {}) {
       continue;
     }
     const a = toAmount(amts[0].tok); if (!a || a.v === 0) continue;
-    const r = { _d: date, desc, raw: desc, amount: round2(a.v), sign: a.neg ? -1 : 0, plus: a.plus, section, card, src };
+    const r = { _d: date, desc, raw: desc, amount: round2(a.v), sign: a.neg ? -1 : 0, plus: a.plus, section, card, src, ...(d1 && d2 ? { _p: d2 } : {}) };
     // Column position tells money in vs out on bank statements.
     if (amountCells && amountCells.length && cols && (cols.out != null || cols.in != null)) {
       const ac = amountCells[0], right = ac.x + ac.w;
@@ -286,6 +288,10 @@ function finishDates(rows, meta) {
     let s = `${y}-${z(d.m)}-${z(d.d)}`;
     if (!d.y && s > limit) s = `${y - 1}-${z(d.m)}-${z(d.d)}`;
     r.date = s; delete r._d;
+    if (r._p) {   // posting date: same year logic, and never before the purchase
+      let p = `${r._p.y || y}-${z(r._p.m)}-${z(r._p.d)}`; if (p < s) p = `${+p.slice(0, 4) + 1}${p.slice(4)}`;
+      if (p !== s && dayDiff(p, s) <= 31) r.posted = p; delete r._p;
+    }
   }
   return rows;
 }
@@ -336,12 +342,13 @@ export function parseCsvRows(table, accountKind = 'asset', src = '') {
   let hi = -1, hs = 0;
   table.slice(0, 12).forEach((r, i) => { const sc = hscore(r); if (sc > hs && r.some(h => /description|merchant|payee|details|memo/i.test(h))) { hs = sc; hi = i; } });
   if (hi < 0) table.slice(0, 12).forEach((r, i) => { const sc = hscore(r); if (sc > hs) { hs = sc; hi = i; } });
-  let iDate, iDesc, iSub = -1, iAmt = -1, iDeb = -1, iCred = -1, iType = -1, iStatus = -1, iCat = -1, body, dateCol, sig;
+  let iPost = -1, iDate, iDesc, iSub = -1, iAmt = -1, iDeb = -1, iCred = -1, iType = -1, iStatus = -1, iCat = -1, body, dateCol, sig;
   if (hi >= 0) {
     const H = table[hi].map(h => h.toLowerCase().trim());
     sig = H.join('|');
     iDate = findCol(H, [/^trans(action)?\.? date$/, /^date$/, /transaction date/, /^trans/, /date/], /post/);
     if (iDate < 0) iDate = findCol(H, [/date/]);
+    iPost = findCol(H, [/post(ing|ed)?\.? ?date/, /^posted$/]); if (iPost === iDate) iPost = -1;
     iDesc = findCol(H, [/^description$/, /merchant name|^merchant$/, /^details$/, /description/, /payee/, /memo/, /^name$/], /sub|cardholder|mcc/);
     iSub = findCol(H, [/sub-?description/]);
     iAmt = findCol(H, [/^amount/, /amount$/, /^amt/, /cad/], /balance/);
@@ -386,6 +393,7 @@ export function parseCsvRows(table, accountKind = 'asset', src = '') {
     if (sub) desc = !desc || (GENERIC.test(desc) && sub.length >= 4 && !/^(canada|ontario)$/i.test(sub)) ? `${sub} · ${desc}`.replace(/ · $/, '') : `${desc} · ${sub}`;
     desc = desc.replace(/\s+·\s*$/, '') || '(no description)';
     const row = { date, desc, raw, amount: round2(Math.abs(v)), dir, csvDir: true, src };
+    if (iPost >= 0) { const p = dateCol ? dateCol.make(r[iPost]) : looseDate(r[iPost]); if (p && p !== date && dayDiff(p, date) <= 31) row.posted = p; }
     if (iStatus >= 0 && /pending/i.test(r[iStatus] || '')) row.pending = true;
     if (iCat >= 0 && r[iCat]) row.bankCat = r[iCat];
     rows.push(row);
@@ -466,18 +474,20 @@ function touches(t, accountId, dir) {
  *  scheduled – an auto-posted repeat payment close in amount (±15%) and date (±5 days): the import updates it
  *  batch     – identical entry from another file picked at the same time (overlapping statements/screenshots)
  */
-export function markDuplicates(S, rows) {
+export function markDuplicates(S, rows, { stmt } = {}) {
   const pool = live(S, 'transactions').filter(t => t.date <= addDays(todayStr(), 3));
   const used = new Set();
+  // Already ticked off on another statement of this account → can't be on this one too.
+  const takenElsewhere = (t, acc, r) => t.checked?.[acc] && t.checked[acc] !== (r?.stmt || stmt);
   for (const r of rows) {
     delete r.dup;
     let best = null, bestScore = -1;
     for (const t of pool) {
-      if (used.has(t.id) || Math.abs(+t.amount - r.amount) > 0.005 || !touches(t, r.accountId, r.dir)) continue;
-      const dd = dayDiff(t.date, r.date); if (dd > 3) continue;
+      if (used.has(t.id) || Math.abs(+t.amount - r.amount) > 0.005 || !touches(t, r.accountId, r.dir) || takenElsewhere(t, r.accountId, r)) continue;
+      const dd = Math.min(dayDiff(t.date, r.date), r.posted ? dayDiff(t.date, r.posted) : 99); if (dd > 6) continue;   // posting can lag a few days
       const sim = similar(t.note || t.desc || '', r.desc);
       if (dd > 1 && !sim) continue;
-      const score = (3 - dd) + (sim ? 3 : 0);
+      const score = (6 - dd) + (sim ? 3 : 0);
       if (score > bestScore) { best = t; bestScore = score; }
     }
     if (best) { used.add(best.id); r.dup = { reason: 'existing', txnId: best.id }; continue; }
@@ -487,6 +497,27 @@ export function markDuplicates(S, rows) {
       if (!similar(t.note || '', r.desc)) continue;
       used.add(t.id); r.dup = { reason: 'scheduled', txnId: t.id }; break;
     }
+    if (r.dup) continue;
+    // Same purchase, different amount on this account (tip added, currency rounding): update it.
+    for (const t of pool) {
+      if (used.has(t.id) || !touches(t, r.accountId, r.dir) || takenElsewhere(t, r.accountId, r) || t.recurringId) continue;
+      const diff = Math.abs(+t.amount - r.amount);
+      if (diff < 0.005 || diff > Math.max(5, r.amount * 0.3) || dayDiff(t.date, r.date) > 4 || !similar(t.note || '', r.desc)) continue;
+      used.add(t.id); r.dup = { reason: 'amount', txnId: t.id }; break;
+    }
+    if (r.dup || !r.accountId) continue;
+    // Saved on the wrong card/account: same amount and direction on another account, within a week.
+    let alt = null, altScore = -1;
+    for (const t of pool) {
+      if (used.has(t.id) || Math.abs(+t.amount - r.amount) > 0.005 || t.type === 'transfer') continue;
+      const acc = t.accountId; if (!acc || acc === r.accountId || t.checked?.[acc]) continue;
+      if ((r.dir === 'out') !== (t.type === 'expense' || t.type === 'mortgage')) continue;
+      const dd = dayDiff(t.date, r.date); if (dd > 7) continue;
+      const sim = similar(t.note || '', r.desc); if (dd > 2 && !sim) continue;
+      const sc = (7 - dd) + (sim ? 5 : 0);
+      if (sc > altScore) { alt = t; altScore = sc; }
+    }
+    if (alt) { used.add(alt.id); r.dup = { reason: 'elsewhere', txnId: alt.id, from: alt.accountId }; }
   }
   // Across the files picked together: the same purchase in a PDF and a CSV of the same card (descriptions differ),
   // and the two sides of one transfer (bank file "Pc To …5678" + card file "Payment from …1234").
