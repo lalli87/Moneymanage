@@ -181,9 +181,11 @@ const QA_TOOLS = [
   { name: 'accounts', description: 'Current balances of all accounts, credit-card payable amounts and due dates.', input_schema: { type: 'object', properties: {} } },
   { name: 'budgets', description: 'Budget status for the current month.', input_schema: { type: 'object', properties: {} } },
   { name: 'upcoming', description: 'Scheduled (future) payments and income in the next N days.', input_schema: { type: 'object', properties: { days: { type: 'integer' } }, required: ['days'] } },
+  { name: 'card_check', description: 'Check one credit card or bank account against its bank statements: for each recent statement, the balance the bank printed vs the balance MoneyBook has at that date (by posting date), payments since, what the app thinks is still payable, and possible duplicate entries (same amount within days). Use this for "why is my card overdue / why does the balance not match" questions.',
+    input_schema: { type: 'object', properties: { account: { type: 'string', description: 'Account name, e.g. "CIBC"' } }, required: ['account'] } },
 ];
 const catPath = (S, id) => { const c = M.get(S, 'categories', id); if (!c) return 'Uncategorized'; const p = c.parentId ? M.get(S, 'categories', c.parentId) : null; return p ? `${p.name} › ${c.name}` : c.name; };
-function runTool(S, name, a) {
+export function runTool(S, name, a) {   // exported for tests
   const t0 = M.todayStr();
   if (name === 'spending_by_category') {
     const type = a.type || 'expense', { top, leaf: sub } = M.categoryTotals(S, a.from, a.to, type);
@@ -225,6 +227,31 @@ function runTool(S, name, a) {
   }
   if (name === 'upcoming') {
     return M.projected(S, t0, M.addDays(t0, Math.min(120, a.days || 30))).map(t => ({ date: t.date, type: t.type, amount: +t.amount, payee: t.note || '', account: M.accName(S, t.accountId) }));
+  }
+  if (name === 'card_check') {
+    const q = (a.account || '').toLowerCase();
+    const acc = M.live(S, 'accounts').find(x => x.name.toLowerCase() === q) || M.live(S, 'accounts').find(x => x.name.toLowerCase().includes(q));
+    if (!acc) return { error: 'No such account', accounts: M.live(S, 'accounts').map(x => x.name) };
+    const card = X.accountKind(S, acc.id) === 'card', sign = v => M.round2(card ? -v : v);
+    const touches = t => t.accountId === acc.id || t.toAccountId === acc.id;
+    const tx = M.live(S, 'transactions').filter(t => touches(t) && t.date <= t0 && t.date >= M.addDays(t0, -120));
+    const cycles = (acc.cycles || []).filter(c => c.statementDate && c.statementDate >= M.addDays(t0, -100)).sort((x, y) => x.statementDate.localeCompare(y.statementDate));
+    const statements = cycles.map(c => {
+      const appBal = sign(M.balances(S, c.statementDate)[acc.id] || 0), bank = c.newBalance ?? c.balanceDue;
+      return { statementDate: c.statementDate, due: c.dueDate, bankStatementBalance: bank ?? null, appBalanceAtStatementDate: appBal,
+        difference: bank == null ? null : M.round2(appBal - bank), estimatedOnly: !!c.auto };
+    });
+    const dups = []; const seen = new Set();
+    for (const t of tx) { if (seen.has(t.id) || t.type === 'transfer') continue;
+      const tw = M.lookAlikes(S, t).filter(x => touches(x)); if (!tw.length) continue;
+      [t, ...tw].forEach(x => seen.add(x.id));
+      dups.push([t, ...tw].map(x => ({ date: x.date, postedOnStatement: x.posted?.[acc.id] || null, amount: +x.amount, payee: x.note || '', category: catPath(S, x.categoryId), source: x.imported ? 'statement import' : 'entered by hand', split: !!x.splits?.length }))); }
+    const st = X.cardStatuses(S).find(c => c.account.id === acc.id);
+    return { account: acc.name, kind: card ? 'credit card' : 'account', balanceNow: sign(M.balances(S, t0)[acc.id] || 0), statements,
+      appPayable: st ? { remaining: st.remaining, due: st.dueDate, status: st.status } : null,
+      paymentsLast60Days: tx.filter(t => t.date >= M.addDays(t0, -60) && ((t.type === 'transfer' && t.toAccountId === acc.id) || (t.type === 'income' && t.accountId === acc.id))).map(t => ({ date: t.date, amount: +t.amount, from: M.accName(S, t.accountId) })),
+      possibleDuplicates: dups,
+      note: 'difference > 0 means MoneyBook has more owing than the bank printed (often a duplicate or a purchase that posted after the statement date).' };
   }
   return { error: 'unknown tool' };
 }

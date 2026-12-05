@@ -602,3 +602,20 @@ export function merge(a, b) {
   if (a.statcan || b.statcan) out.statcan = (a.statcan?.fetchedAt || 0) >= (b.statcan?.fetchedAt || 0) ? a.statcan : b.statcan;   // government food prices, newest copy
   return out;
 }
+
+// ---------- possible duplicates ----------
+// Transactions that look like the same purchase as rec: same account, type and amount within 7 days
+// (or up to 30 days when the names look alike). Used when you add one by hand and by Ask MoneyBook.
+const nameKey = x => String(x || '').toLowerCase().replace(/[^a-z]/g, '');
+export const namesAlike = (a, b) => { const x = nameKey(a), y = nameKey(b); return x.length >= 4 && y.length >= 4 && (x.includes(y.slice(0, 5)) || y.includes(x.slice(0, 5))); };
+export function lookAlikes(s, rec, { days = 7 } = {}) {
+  if (!rec?.date || !(+rec.amount > 0)) return [];
+  const d0 = parseYmd(rec.date);
+  return live(s, 'transactions').filter(t => {
+    if (t.id === rec.id || t.type !== rec.type || t.accountId !== rec.accountId || (t.toAccountId || '') !== (rec.toAccountId || '')) return false;
+    if (Math.abs(+t.amount - +rec.amount) > 0.005) return false;
+    const dd = Math.abs(parseYmd(t.date) - d0) / 864e5, alike = namesAlike(t.note, rec.note);
+    if (rec.recurringId && t.recurringId === rec.recurringId) return false;
+    return dd <= days || (alike && dd <= 30);
+  }).sort((a, b) => Math.abs(parseYmd(a.date) - d0) - Math.abs(parseYmd(b.date) - d0));
+}

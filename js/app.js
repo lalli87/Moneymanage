@@ -432,7 +432,7 @@ function viewAccounts() {
 // MoneyBook's Google app ID (identifies the app to Google — not a password or secret). Built in so any
 // device can just "Sign in with Google".
 const DEFAULT_CLIENT_ID = '722129310507-76tm17i5h6hshidt7siftlrggthrk4ed.apps.googleusercontent.com';
-const APP_VERSION = '2026.12.05-a';
+const APP_VERSION = '2026.12.05-b';
 function viewMore() {
   const item = (act, icon, t, sub = '') => `<div class="li" data-act="${act}"><span style="font-size:20px">${icon}</span><div class="grow">${t}${sub ? `<small>${sub}</small>` : ''}</div><span class="chev">›</span></div>`;
   const nm = M.live(S, 'mortgages').length, nr = M.live(S, 'recurring').length, nl = M.live(S, 'rules').length;
@@ -912,6 +912,11 @@ function editTxn(t, preset = {}, { returnTo } = {}) {
     if (t.type === 'transfer' && (!rec.toAccountId || rec.toAccountId === rec.accountId)) return toast('Choose a different “to” account');
     if (t.type === 'mortgage' && !rec.mortgageId) return toast('Add a mortgage first (More › Mortgages)');
     if (t.type === 'mortgage' && !payableAccount(rec.accountId)) return toast('Choose the bank account this payment comes out of', 3500);
+    // Looks like one already saved on this account (e.g. a receipt typed in after the statement was imported)?
+    if (isNew && (t.type === 'expense' || t.type === 'income') && rec.date <= today()) {
+      const twin = M.lookAlikes(S, rec)[0];
+      if (twin && !confirm(`This looks like one already on ${M.accName(S, rec.accountId)}:\n\n${twin.date} · ${twin.note || txLabel(twin)} · ${fmt(twin.amount)}${twin.imported ? ' (from a statement)' : ''}\n\nSave it anyway? (Cancel to go back and check.)`)) return;
+    }
     // Already recorded? (e.g. the repeat payment added it from another account) — move that one instead of doubling it.
     if (isNew && t.type === 'mortgage') {
       const near = M.live(S, 'transactions').find(x => x.type === 'mortgage' && x.mortgageId === rec.mortgageId && Math.abs(+x.amount - rec.amount) < 0.01
