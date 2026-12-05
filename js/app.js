@@ -432,7 +432,7 @@ function viewAccounts() {
 // MoneyBook's Google app ID (identifies the app to Google — not a password or secret). Built in so any
 // device can just "Sign in with Google".
 const DEFAULT_CLIENT_ID = '722129310507-76tm17i5h6hshidt7siftlrggthrk4ed.apps.googleusercontent.com';
-const APP_VERSION = '2026.11.30-a';
+const APP_VERSION = '2026.12.05-a';
 function viewMore() {
   const item = (act, icon, t, sub = '') => `<div class="li" data-act="${act}"><span style="font-size:20px">${icon}</span><div class="grow">${t}${sub ? `<small>${sub}</small>` : ''}</div><span class="chev">›</span></div>`;
   const nm = M.live(S, 'mortgages').length, nr = M.live(S, 'recurring').length, nl = M.live(S, 'rules').length;
@@ -1640,7 +1640,7 @@ function importReview(ctx) {
     const cls = r.type === 'income' ? 'inc' : r.type === 'transfer' ? 'xfer' : 'exp';
     const d = r.dup?.txnId && M.get(S, 'transactions', r.dup.txnId);
     let dupText = '';
-    if (r.dup?.reason === 'existing') dupText = `⚠️ Duplicate — already in MoneyBook: ${d.date} · ${esc(d.note || txLabel(d))} · ${fmt(d.amount)}`;
+    if (r.dup?.reason === 'existing') dupText = `⚠️ Duplicate — already in MoneyBook: ${d.date} · ${esc(d.note || txLabel(d))} · ${fmt(d.amount)}${r.dup.days ? ` <b>(${r.dup.days} days apart — tick it if it's a different one)</b>` : ''}`;
     else if (r.dup?.reason === 'batch') dupText = r.type === 'transfer' ? `⚠️ Duplicate — other side of the same transfer (“${esc(r.dup.twin || '')}”) in another file` : `⚠️ Duplicate — same entry is in another file you picked (“${esc(r.dup.twin || '')}”)`;
     else if (r.dup?.reason === 'scheduled') dupText = `🔁 Updates the scheduled “${esc(d.note || '')}” on ${d.date}${Math.abs(d.amount - r.amount) > 0.004 ? ` (${fmt(d.amount)} → ${fmt(r.amount)})` : ''} instead of adding a copy`;
     else if (r.dup?.reason === 'elsewhere') dupText = `🔀 Already saved on <b>${esc(M.accName(S, r.dup.from))}</b>: ${d.date} · ${esc(d.note || txLabel(d))} — will <b>move it to ${esc(M.accName(S, r.accountId))}</b> instead of adding a copy <button type="button" class="secondary" data-asnew="${i}" style="padding:2px 8px;margin:4px 0 0;font-size:12px">It's a different purchase — add it</button>`;

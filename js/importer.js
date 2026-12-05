@@ -470,7 +470,8 @@ function touches(t, accountId, dir) {
 }
 /**
  * Mark duplicates on rows (mutates). Rows need .accountId and .dir.
- *  existing  – same account & direction & amount, within 3 days (similar text if >1 day apart)
+ *  existing  – same account & direction & amount: within 6 days (similar text if >1 day apart), or up to 30 days
+ *              when the text is similar or the amount has cents (not repeat payments)
  *  scheduled – an auto-posted repeat payment close in amount (±15%) and date (±5 days): the import updates it
  *  batch     – identical entry from another file picked at the same time (overlapping statements/screenshots)
  */
@@ -479,18 +480,29 @@ export function markDuplicates(S, rows, { stmt } = {}) {
   const used = new Set();
   // Already ticked off on another statement of this account → can't be on this one too.
   const takenElsewhere = (t, acc, r) => t.checked?.[acc] && t.checked[acc] !== (r?.stmt || stmt);
-  for (const r of rows) {
-    delete r.dup;
-    let best = null, bestScore = -1;
+  // Same amount on this account. Pass 1: within 6 days (posting can lag). Pass 2, for rows still unmatched:
+  // up to 30 days when the name is similar or the amount is distinctive (has cents) — entries are often typed in
+  // a week or more after the bank shows them. Repeat payments of the same amount (rent, bills) stay at 6 days.
+  const findSame = (r, far) => {
+    let best = null, bestScore = -Infinity, bestDd = 0;
     for (const t of pool) {
       if (used.has(t.id) || Math.abs(+t.amount - r.amount) > 0.005 || !touches(t, r.accountId, r.dir) || takenElsewhere(t, r.accountId, r)) continue;
-      const dd = Math.min(dayDiff(t.date, r.date), r.posted ? dayDiff(t.date, r.posted) : 99); if (dd > 6) continue;   // posting can lag a few days
+      const dd = Math.min(dayDiff(t.date, r.date), r.posted ? dayDiff(t.date, r.posted) : 99);
       const sim = similar(t.note || t.desc || '', r.desc);
-      if (dd > 1 && !sim) continue;
-      const score = (6 - dd) + (sim ? 3 : 0);
-      if (score > bestScore) { best = t; bestScore = score; }
+      if (!far) { if (dd > 6 || (dd > 1 && !sim)) continue; }
+      else {
+        const distinctive = r.amount >= 10 && Math.abs(r.amount - Math.round(r.amount)) > 0.004;
+        if (dd <= 6 || dd > 30 || t.recurringId || !(sim || distinctive)) continue;
+      }
+      const score = (sim ? 40 : 0) - dd;
+      if (score > bestScore) { best = t; bestScore = score; bestDd = dd; }
     }
-    if (best) { used.add(best.id); r.dup = { reason: 'existing', txnId: best.id }; continue; }
+    if (best) { used.add(best.id); r.dup = { reason: 'existing', txnId: best.id, ...(far ? { days: bestDd } : {}) }; }
+  };
+  rows.forEach(r => { delete r.dup; findSame(r, false); });
+  rows.forEach(r => { if (!r.dup) findSame(r, true); });
+  for (const r of rows) {
+    if (r.dup) continue;
     for (const t of pool) {
       if (used.has(t.id) || !t.recurringId || !touches(t, r.accountId, r.dir)) continue;
       if (dayDiff(t.date, r.date) > 5 || Math.abs(+t.amount - r.amount) > Math.max(1, +t.amount * 0.15)) continue;
