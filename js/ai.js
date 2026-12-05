@@ -51,12 +51,24 @@ const catList = S => M.live(S, 'categories').filter(c => !c.hidden).map(c => {
 });
 const accList = S => M.live(S, 'accounts').filter(a => !a.hidden).map(a => ({ id: a.id, name: a.name, kind: M.get(S, 'groups', a.groupId)?.kind || '', last4: [...new Set([a.numbers, a.cardLast4].filter(Boolean).join(',').split(/[,;\s]+/).map(n => n.replace(/\D/g, '').slice(-4)).filter(n => n.length === 4))] }));
 
-async function imagePart(file) {
-  const img = await createImageBitmap(file);
-  const scale = Math.min(1, 1568 / Math.max(img.width, img.height));
-  const c = document.createElement('canvas'); c.width = Math.round(img.width * scale); c.height = Math.round(img.height * scale);
-  c.getContext('2d').drawImage(img, 0, 0, c.width, c.height);
-  return { type: 'image', source: { type: 'base64', media_type: 'image/jpeg', data: c.toDataURL('image/jpeg', 0.88).split(',')[1] } };
+const jpeg = c => ({ type: 'image', source: { type: 'base64', media_type: 'image/jpeg', data: c.toDataURL('image/jpeg', 0.88).split(',')[1] } });
+// A photo as one image — or, for a long receipt, top and bottom halves (overlapping) so the print stays legible.
+async function imageParts(file) {
+  const img = await createImageBitmap(file), tall = img.height / img.width > 1.9;
+  const pieces = tall ? [[0, 0.55], [0.45, 1]] : [[0, 1]];
+  return pieces.map(([a, b]) => {
+    const sy = Math.round(img.height * a), sh = Math.round(img.height * (b - a));
+    const scale = Math.min(1, 1568 / Math.max(img.width, sh));
+    const c = document.createElement('canvas'); c.width = Math.round(img.width * scale); c.height = Math.round(sh * scale);
+    c.getContext('2d').drawImage(img, 0, sy, img.width, sh, 0, 0, c.width, c.height);
+    return jpeg(c);
+  });
+}
+// A PDF goes to Claude as the document itself, so it sees the real layout (not OCR'd text).
+async function pdfPart(file) {
+  const buf = new Uint8Array(await file.arrayBuffer()); let bin = '';
+  for (let i = 0; i < buf.length; i += 0x8000) bin += String.fromCharCode.apply(null, buf.subarray(i, i + 0x8000));
+  return { type: 'document', source: { type: 'base64', media_type: 'application/pdf', data: btoa(bin) } };
 }
 
 // ---------- receipts ----------
@@ -94,14 +106,16 @@ const RECEIPT_TOOL = {
     required: ['store', 'total', 'tax', 'items'],
   },
 };
-export async function readReceipt(S, { file, text }) {
+export async function readReceipt(S, { file, pdf, text }) {
   const cats = catList(S).filter(c => c.type === 'expense');
   PB.useStatCan(S); const sc = PB.productNames();
   const learned = (S.rules || []).filter(r => r.kind === 'item' && r.categoryId).slice(-60).map(r => `${r.merchant || r.key} → ${r.categoryId}`);
   const content = [];
-  if (file) content.push(await imagePart(file));
+  if (file) content.push(...await imageParts(file));
+  if (pdf) content.push(await pdfPart(pdf));
   content.push({ type: 'text', text:
-    `Read this ${file ? 'receipt photo' : 'receipt text'} and call record_receipt.\n` +
+    `Read this ${pdf ? 'receipt (PDF)' : file ? (content.length > 1 ? 'receipt photo (top and bottom halves, overlapping — count each item once)' : 'receipt photo') : 'receipt text'} and call record_receipt.\n` +
+    `Some receipts print each price slightly above or below its item name (curled paper, angled photo): pair prices with items by the receipt's order, and check the items add up to the subtotal.\n` +
     `Rules: every purchased item once; skip totals, payment, points, coupons-as-lines, addresses. Items (after discounts) must add up to the subtotal; tax + subtotal = total. ` +
     `Weighed items: the price on the weight line belongs to the item above. Pick each item's category from this list (id: name):\n` +
     cats.map(c => `${c.id}: ${c.name}`).join('\n') +

@@ -432,7 +432,7 @@ function viewAccounts() {
 // MoneyBook's Google app ID (identifies the app to Google — not a password or secret). Built in so any
 // device can just "Sign in with Google".
 const DEFAULT_CLIENT_ID = '722129310507-76tm17i5h6hshidt7siftlrggthrk4ed.apps.googleusercontent.com';
-const APP_VERSION = '2026.12.05-b';
+const APP_VERSION = '2026.12.05-c';
 function viewMore() {
   const item = (act, icon, t, sub = '') => `<div class="li" data-act="${act}"><span style="font-size:20px">${icon}</span><div class="grow">${t}${sub ? `<small>${sub}</small>` : ''}</div><span class="chev">›</span></div>`;
   const nm = M.live(S, 'mortgages').length, nr = M.live(S, 'recurring').length, nl = M.live(S, 'rules').length;
@@ -832,17 +832,20 @@ function editTxn(t, preset = {}, { returnTo } = {}) {
     const isPdf = /pdf$/i.test(file.type) || /\.pdf$/i.test(file.name);
     try {
       // With an API key, Claude reads the receipt (much better on any store's layout); the built-in reader is the fallback.
-      let text = '', r = null, pi = null;
+      let text = '', r = null, pi = null, aiNote = '';
       if (A.enabled() && L.aiReceipts !== false) {
         try {
           msg('✨ Reading the receipt with Claude…');
-          const ai = await A.readReceipt(S, isPdf ? { text: await receiptText(file) } : { file });
+          let ai;
+          if (isPdf) { try { ai = await A.readReceipt(S, { pdf: file }); } catch { ai = await A.readReceipt(S, { text: await receiptText(file) }); } }
+          else ai = await A.readReceipt(S, { file });
           r = { total: +ai.total || 0, date: /^\d{4}-\d{2}-\d{2}$/.test(ai.date || '') ? ai.date : '', merchant: ai.store || '', last4: ai.card_last4 || '' };
           pi = { items: ai.items, tax: M.round2(+ai.tax || 0), subtotal: ai.subtotal != null ? M.round2(+ai.subtotal) : null, total: r.total };
           R.reconcileDiscounts(pi.items, pi.subtotal);
           text = [r.merchant, ...ai.items.map(i => `${i.desc} ${(+i.amount).toFixed(2)}`)].join('\n');
-        } catch (e) { msg('Claude couldn’t read it (' + e.message + ') — using the built-in reader…'); r = pi = null; }
-      }
+        } catch (e) { aiNote = `Claude couldn’t read it (${e.message}), so the built-in reader was used — check every price.`; msg(aiNote); r = pi = null; }
+      } else aiNote = A.enabled() ? 'Read with the built-in reader (Claude is off for receipts in More › AI assistant).'
+        : 'Read with the built-in offline reader — it often misreads curled or angled receipts. For much better results, add your Claude key in More › AI assistant on this device (keys aren’t synced between devices).';
       if (!r) { text = await receiptText(file); r = R.parseReceipt(text); }
       if (r.total) f.amount.value = r.total.toFixed(2);
       if (r.date) f.date.value = r.date;
@@ -877,9 +880,9 @@ function editTxn(t, preset = {}, { returnTo } = {}) {
       }
       const found = [r.total ? 'total' : null, r.date ? 'date' : null, r.merchant ? 'store' : null].filter(Boolean).join(', ') || 'nothing clear';
       body.querySelector('#scanMsg').className = 'hint ok';
-      if (items && splitOn) msg(`${aiRead ? '✨ ' : ''}Read ${found} and ${items.length} items in ${new Set(items.map(i => i.categoryId).filter(Boolean)).size} categories — check the split below.`); else
-      msg(sg.rule ? `Read ${found}. Recognised “${sg.rule.merchant}” (learned from ${sg.rule.hits} receipt${sg.rule.hits > 1 ? 's' : ''}) — check and save.`
-        : `Read ${found}. New store — pick the account & category once and I’ll remember them.`);
+      if (items && splitOn) msg(`${aiRead ? '✨ Claude read' : '🔍 Built-in reader read'} ${found} and ${items.length} items in ${new Set(items.map(i => i.categoryId).filter(Boolean)).size} categories — check the split below.${aiNote ? ' ' + aiNote : ''}`); else
+      msg((sg.rule ? `Read ${found}. Recognised “${sg.rule.merchant}” (learned from ${sg.rule.hits} receipt${sg.rule.hits > 1 ? 's' : ''}) — check and save.`
+        : `Read ${found}. New store — pick the account & category once and I’ll remember them.`) + (aiNote ? ' ' + aiNote : ''));
     } catch (err) { msg('Could not read receipt: ' + err.message); }
   };
 

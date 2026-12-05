@@ -161,7 +161,7 @@ export const HINT_CATEGORIES = {
 // Store address and loyalty/promotion lines are never items.
 const ADDRESS = /\b[A-Z]\d[A-Z]\s?\d[A-Z]\d?\b|\b(street|st\.?|avenue|ave|road|rd|blvd|boulevard|drive|dr|highway|hwy|suite|unit)\b.*,|,\s*(on|ontario|bc|ab|qc|mb|sk|ns|nb)\b/i;
 const PROMO = /save up to|you could|next visit|redeem|points?\b|optimum|scene\+?|air ?miles|survey|contest|win!?\b|certificate|member ?#|balance\b/i;
-const NOT_ITEM = /sub-?\s*total|\btotal\b|\btax\b|\bhst\b|\bgst\b|\bpst\b|\bqst\b|change|cash|visa|master|debit|credit|amex|tend|payment|balance|saving|you saved|discount|coupon|points|rewards|approved|auth|ref\b|tran|account|card ?#|items? sold|thank/i;
+const NOT_ITEM = /sub-?\s*total|\btotal\b|\btax\b|\bhst\b|\bgst\b|\bpst\b|\bqst\b|change|cash|visa|master|debit|credit|amex|tend|payment|balance|saving|you saved|discount|coupon|points|rewards|approved|auth|ref\b|tran|account|card ?#|items? sold|thank|served by|server:|cashier|operator|number of items/i;
 // Receipt line → { desc, price, minus } — tolerant of OCR noise after the price ("7.09.", "4.00- H", "27.99 He",
 // "13.99 ..") and of misread decimal points ("6:00", "12 .99", "899" with the dot lost).
 function splitPrice(l) {
