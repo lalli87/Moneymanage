@@ -197,6 +197,12 @@ const QA_TOOLS = [
   { name: 'upcoming', description: 'Scheduled (future) payments and income in the next N days.', input_schema: { type: 'object', properties: { days: { type: 'integer' } }, required: ['days'] } },
   { name: 'card_check', description: 'Check one credit card or bank account against its bank statements: for each recent statement, the balance the bank printed vs the balance MoneyBook has at that date (by posting date), payments since, what the app thinks is still payable, and possible duplicate entries (same amount within days). Use this for "why is my card overdue / why does the balance not match" questions.',
     input_schema: { type: 'object', properties: { account: { type: 'string', description: 'Account name, e.g. "CIBC"' } }, required: ['account'] } },
+  { name: 'price_book', description: 'Grocery prices the owner paid (from receipts), per kg / L / each. With "item": that item by year and by month, cheapest store, and the Statistics Canada Ontario average where matched. Without "item": the owner\'s grocery price change for a year (items bought in both years, weighted by spend) vs official food inflation (CPI, food purchased from stores, Ontario), by group, and the items driving it.',
+    input_schema: { type: 'object', properties: { item: { type: 'string', description: 'Item name, e.g. "milk", "bananas"' }, year: { type: 'integer' } } } },
+  { name: 'mortgage', description: 'Mortgage details: balance owing, rate, payment and frequency, interest and principal paid per year (or one year), payoff date and interest remaining at the current pace, next payment, and the paying account.',
+    input_schema: { type: 'object', properties: { year: { type: 'integer', description: 'Optional: just this year' } } } },
+  { name: 'owed_and_refunds', description: 'Money people owe the owner (purchases marked "someone owes me": who, what, how much is left, reminder) and recent money back (refunds/reimbursements linked to purchases, and which purchase each paid back).',
+    input_schema: { type: 'object', properties: { months: { type: 'integer', description: 'How far back for refunds (default 6)' } } } },
 ];
 const catPath = (S, id) => { const c = M.get(S, 'categories', id); if (!c) return 'Uncategorized'; const p = c.parentId ? M.get(S, 'categories', c.parentId) : null; return p ? `${p.name} › ${c.name}` : c.name; };
 export function runTool(S, name, a) {   // exported for tests
@@ -267,12 +273,61 @@ export function runTool(S, name, a) {   // exported for tests
       possibleDuplicates: dups,
       note: 'difference > 0 means MoneyBook has more owing than the bank printed (often a duplicate or a purchase that posted after the statement date).' };
   }
+  if (name === 'price_book') {
+    PB.useStatCan(S);
+    const its = PB.items(S), y = +a.year || +t0.slice(0, 4);
+    if (!its.length) return { error: 'The price book is empty — it fills from grocery receipts read by the AI.' };
+    if (a.item) {
+      const q = a.item.toLowerCase(), hits = its.filter(i => i.name.toLowerCase().includes(q) || i.key.includes(q));
+      if (!hits.length) return { error: 'No such item', items: its.map(i => i.name).slice(0, 80) };
+      return hits.slice(0, 5).map(i => {
+        const unit = i.unit === 'each' ? 'each' : 'per ' + i.unit, gov = i.statcan ? PB.govPrices(i.statcan, i.unit) : null;
+        const cheapest = i.rows.reduce((m, r) => (r.unitPrice < m.unitPrice ? r : m));
+        return { item: i.name, unit, purchases: i.rows.length,
+          byYear: PB.byPeriod(i.rows, 4).map(r => ({ year: r.k, average: M.round2(r.avg), low: M.round2(r.min), high: M.round2(r.max), purchases: r.n })),
+          byMonth: PB.byPeriod(i.rows, 7).slice(-12).map(r => ({ month: r.k, average: M.round2(r.avg), purchases: r.n, stores: r.stores, ontarioAverage: gov?.by[r.k] != null ? M.round2(gov.by[r.k]) : null })),
+          last: { date: i.last.date, store: i.last.store, price: i.last.unitPrice }, cheapest: { date: cheapest.date, store: cheapest.store, price: cheapest.unitPrice },
+          statCanProduct: gov ? `${gov.name} (${gov.geo})` : null };
+      });
+    }
+    const lm = PB.latestMonth(), lastM = Math.min(y === +t0.slice(0, 4) ? +t0.slice(5, 7) : 12, lm && +lm.slice(0, 4) === y ? +lm.slice(5, 7) : 12);
+    const months = Array.from({ length: lastM }, (_, i) => i + 1), mine = PB.basketChange(S, y, { months }), gov = PB.cpiChange(PB.ALL_FOOD_CPI, y, months);
+    const pct = v => (v == null ? null : Math.round(v * 10) / 10);
+    return { year: y, comparing: lastM === 12 ? `${y} vs ${y - 1}` : `Jan–month ${lastM} of ${y} vs the same months of ${y - 1}`,
+      yourChangePercent: pct(mine.change), itemsInBothYears: mine.items.length, officialFoodInflationPercent: pct(gov?.change), officialSource: gov ? `Statistics Canada CPI, food purchased from stores, ${gov.geo}` : 'government data not downloaded yet',
+      byGroup: Object.entries(PB.GROUPS).map(([k, g]) => ({ group: g.label, you: pct(PB.basketChange(S, y, { group: k, months }).change), official: pct(PB.cpiChange(g.cpi, y, months)?.change) })).filter(x => x.you != null || x.official != null),
+      biggestItems: mine.items.slice(0, 10).map(x => ({ item: x.it.name, changePercent: pct(x.ch), spentThisYear: M.round2(x.w) })), itemsTracked: its.length };
+  }
+  if (name === 'mortgage') {
+    const ms = M.live(S, 'mortgages'); if (!ms.length) return { error: 'No mortgage set up' };
+    return ms.map(m => {
+      const Lg = M.mortgageLedger(S, m, t0), pays = Lg.rows.filter(r => !r.checkpoint), last = Lg.rows.length ? Lg.rows[Lg.rows.length - 1].date : m.startDate;
+      const rec = M.live(S, 'recurring').find(r => r.template?.type === 'mortgage' && r.template.mortgageId === m.id && !r.paused);
+      const first = (rec && M.nextDue(rec, t0, 1)[0]) || null, pr = M.project(m, Lg.balance, last, 0, t0, first);
+      const years = {}; pays.forEach(r => { const k = r.date.slice(0, 4); const o = (years[k] = years[k] || { year: k, paid: 0, interest: 0, principal: 0, payments: 0 }); o.paid += r.payment; o.interest += r.interest; o.principal += r.principal; o.payments++; });
+      const list = Object.values(years).map(o => ({ ...o, paid: M.round2(o.paid), interest: M.round2(o.interest), principal: M.round2(o.principal) })).filter(o => !a.year || +o.year === +a.year);
+      return { name: m.name, lender: m.lender || null, balanceOwing: Lg.balance, ratePercent: M.rateOn(m, t0), compounding: m.compounding, frequency: m.frequency, payment: +m.payment,
+        payingAccount: rec ? M.accName(S, rec.template.accountId) : null, nextPayment: pr.rows[0] ? { date: pr.rows[0].date, amount: pr.rows[0].payment } : null,
+        payoffDate: pr.never ? 'never at this payment' : pr.payoffDate, interestRemaining: pr.never ? null : M.round2(pr.totalInterest), termEnds: m.termEnd || null,
+        byYear: list, note: 'Interest/principal split is calculated from the recorded payments and rate; lender annual statements may differ slightly.' };
+    });
+  }
+  if (name === 'owed_and_refunds') {
+    const from = M.addDays(t0, -30 * Math.min(24, a.months || 6));
+    const owed = M.owedList(S).map(t => ({ who: t.owed.who || '', purchase: t.note || catPath(S, t.categoryId), date: t.date, paid: +t.amount, owedTotal: +t.owed.amount, stillOwed: M.owedLeft(S, t), reminder: t.owed.remind || null }));
+    const back = M.live(S, 'transactions').filter(t => t.type === 'income' && t.date >= from && (t.reimburses?.length || t.offsetCategoryId)).sort((x, y) => y.date.localeCompare(x.date)).map(t => ({
+      date: t.date, amount: +t.amount, note: t.note || '', account: M.accName(S, t.accountId), countedAsIncome: M.netAmount(S, t),
+      paysBack: (t.reimburses || []).map(l => { const e = M.get(S, 'transactions', l.id); return e ? { purchase: e.note || catPath(S, e.categoryId), date: e.date, purchaseAmount: +e.amount, amount: +l.amount, purchaseNowCounts: M.netAmount(S, e) } : null; }).filter(Boolean),
+      ...(t.offsetCategoryId ? { lowersCategory: catPath(S, t.offsetCategoryId) } : {}) }));
+    return { owedToYou: owed, totalStillOwed: M.round2(owed.reduce((x, o) => x + o.stillOwed, 0)), moneyBack: back, note: 'Money back linked to a purchase is not income; the purchase counts at its net cost in its own month.' };
+  }
   return { error: 'unknown tool' };
 }
 export async function ask(S, question, history = []) {
   const system = `You are MoneyBook's assistant for the owner's personal finances (Ontario, Canada; amounts in CAD). Today is ${M.todayStr()}.
 Always use the tools for numbers — never estimate or invent figures. Keep answers short and plain: lead with the answer, then a few supporting numbers. Use $ with two decimals.
 If something can't be answered from the data, say what's missing. You give information, not financial, tax or legal advice.
+Tools cover spending, transactions, balances and cards (including statement checks), budgets, upcoming payments, the grocery price book vs official inflation, the mortgage, and money owed / refunds.
 Categories: ${catList(S).map(c => c.name).join('; ')}
 Accounts: ${accList(S).map(a => a.name).join('; ')}`;
   const messages = [...history, { role: 'user', content: question }];
