@@ -432,7 +432,7 @@ function viewAccounts() {
 // MoneyBook's Google app ID (identifies the app to Google — not a password or secret). Built in so any
 // device can just "Sign in with Google".
 const DEFAULT_CLIENT_ID = '722129310507-76tm17i5h6hshidt7siftlrggthrk4ed.apps.googleusercontent.com';
-const APP_VERSION = '2026.12.05-d';
+const APP_VERSION = '2026.12.08-a';
 function viewMore() {
   const item = (act, icon, t, sub = '') => `<div class="li" data-act="${act}"><span style="font-size:20px">${icon}</span><div class="grow">${t}${sub ? `<small>${sub}</small>` : ''}</div><span class="chev">›</span></div>`;
   const nm = M.live(S, 'mortgages').length, nr = M.live(S, 'recurring').length, nl = M.live(S, 'rules').length;
@@ -867,7 +867,7 @@ function editTxn(t, preset = {}, { returnTo } = {}) {
       // Subtotal + tax from the item lines beats a guessed total (Costco prints TOTAL white-on-black).
       if (pi.total && (!r.total || pi.subtotal != null)) f.amount.value = pi.total.toFixed(2);
       itemTax = pi.tax || 0;
-      if (pi.items.length >= 2) {
+      if (pi.items.length >= (aiRead ? 1 : 2)) {
         // Anything the app can't place gets the store's usual category, so you only fix the exceptions.
         const cls = pi.items.map(i => (i.categoryId ? { ...i, group: /grocer/i.test(M.get(S, 'categories', M.get(S, 'categories', i.categoryId)?.parentId || i.categoryId)?.name || '') ? 'groceries' : '' } : { ...i, ...R.classifyItem(S, i.desc) }));
         const groc = cls.filter(c => c.group === 'groceries' && c.categoryId), mostlyGroc = groc.length * 2 >= cls.filter(c => c.categoryId).length && groc.length >= 2;
@@ -875,13 +875,15 @@ function editTxn(t, preset = {}, { returnTo } = {}) {
         const storeCat = grocTop || sg.categoryId || (catTouched && f.categoryId.value) || '';
         items = cls.map(c => (c.categoryId ? c : storeCat ? { ...c, categoryId: storeCat, how: 'store' } : c));
         const cats = new Set(items.map(i => i.categoryId || '?'));
-        if (cats.size > 1 || cats.has('?')) { splitOn = true; renderItems(); rebuildFromItems(); }
-        else { const only = [...cats][0]; f.categoryId.value = only; t.categoryId = only; catTouched = true; }
+        // Keep the item list even when everything is one category — it's what the price book is built from.
+        if (cats.size === 1 && !cats.has('?')) { const only = [...cats][0]; f.categoryId.value = only; t.categoryId = only; catTouched = true; }
+        splitOn = true; renderItems(); rebuildFromItems();
       }
       const found = [r.total ? 'total' : null, r.date ? 'date' : null, r.merchant ? 'store' : null].filter(Boolean).join(', ') || 'nothing clear';
       body.querySelector('#scanMsg').className = 'hint ok';
-      if (items && splitOn) msg(`${aiRead ? '✨ Claude read' : '🔍 Built-in reader read'} ${found} and ${items.length} items in ${new Set(items.map(i => i.categoryId).filter(Boolean)).size} categories — check the split below.${aiNote ? ' ' + aiNote : ''}`); else
-      msg((sg.rule ? `Read ${found}. Recognised “${sg.rule.merchant}” (learned from ${sg.rule.hits} receipt${sg.rule.hits > 1 ? 's' : ''}) — check and save.`
+      const nCats = items ? new Set(items.map(i => i.categoryId).filter(Boolean)).size : 0;
+      if (items && splitOn) msg(`${aiRead ? '✨ Claude read' : '🔍 Built-in reader read'} ${found} and ${items.length} item${items.length === 1 ? '' : 's'}${nCats > 1 ? ` in ${nCats} categories — check the split below` : ' — check them below'}.${aiNote ? ' ' + aiNote : ''}`); else
+      msg((aiRead ? '✨ ' : '') + (sg.rule ? `Read ${found}. Recognised “${sg.rule.merchant}” (learned from ${sg.rule.hits} receipt${sg.rule.hits > 1 ? 's' : ''}) — check and save.`
         : `Read ${found}. New store — pick the account & category once and I’ll remember them.`) + (aiNote ? ' ' + aiNote : ''));
     } catch (err) { msg('Could not read receipt: ' + err.message); }
   };
