@@ -433,7 +433,7 @@ function viewAccounts() {
 // MoneyBook's Google app ID (identifies the app to Google — not a password or secret). Built in so any
 // device can just "Sign in with Google".
 const DEFAULT_CLIENT_ID = '722129310507-76tm17i5h6hshidt7siftlrggthrk4ed.apps.googleusercontent.com';
-const APP_VERSION = '2026.12.14-b';
+const APP_VERSION = '2026.12.14-c';
 function viewMore() {
   const item = (act, icon, t, sub = '') => `<div class="li" data-act="${act}"><span style="font-size:20px">${icon}</span><div class="grow">${t}${sub ? `<small>${sub}</small>` : ''}</div><span class="chev">›</span></div>`;
   const nm = M.live(S, 'mortgages').length, nr = M.live(S, 'recurring').length, nl = M.live(S, 'rules').length;
@@ -1575,12 +1575,21 @@ const FIXES = new Set(['scheduled', 'amount', 'elsewhere']);
 function importReview(ctx) {
   const st = { flip: false, rows: [] };
   const accFor = (b, r) => (b.sectionAcc && r.section && b.sectionAcc[r.section]) || b.accountId;
+  // First day of the statement period: from the statement itself, else the day after this card's previous statement.
+  function periodFrom(b, acc, to) {
+    if (b.kind === 'image' || !to) return null;
+    if (b.meta?.periodStart) return b.meta.periodStart;
+    const a = M.get(S, 'accounts', acc);
+    const prev = (a?.cycles || []).map(c => c.statementDate).filter(d => d && d < to).sort().pop();
+    return prev && M.addDays(prev, 1) >= M.addDays(to, -40) ? M.addDays(prev, 1) : null;
+  }
   function build() {
     const rows = [];
     ctx.batches.forEach((b, bi) => {
       const parsed = b.kind === 'csv' ? I.parseCsvRows(b.table, I.accountKind(S, b.accountId), b.name).rows : b.rows.map(r => ({ ...r }));
       for (const r of parsed) {
         r.bi = bi; r.accountId = accFor(b, r); r.stmt = b.meta?.statementDate || b.meta?.periodEnd || undefined;
+        r.from = periodFrom(b, r.accountId, r.stmt) || undefined;
         r.dir = I.resolveDir(r, I.accountKind(S, r.accountId), b.meta?.kind);
         if (st.flip) r.dir = r.dir === 'out' ? 'in' : 'out';
       }
@@ -1785,7 +1794,8 @@ function importReview(ctx) {
         const to = mt.statementDate || mt.periodEnd || dates[dates.length - 1];
         const prevStmt = (a?.cycles || []).map(c => c.statementDate).filter(d => d && d < to).sort().pop();
         const from = mt.periodStart || (prevStmt && M.addDays(prevStmt, 1) >= M.addDays(to, -40) ? M.addDays(prevStmt, 1) : dates[0]);
-        checks.push({ accountId: acc, from, to, stmt: to, file: b.name, onStatement: new Set(rs.map(r => r.txnId).filter(Boolean)), rows: rs.length,
+        const stmtDates = {}; rs.forEach(r => { if (r.txnId) stmtDates[r.txnId] = { date: r.date, posted: r.posted || r.date }; });
+        checks.push({ accountId: acc, from, to, stmt: to, file: b.name, onStatement: new Set(rs.map(r => r.txnId).filter(Boolean)), stmtDates, rows: rs.length,
           stmtBalance: single ? RC.appSign(kind, kind === 'card' ? mt.newBalance : (mt.closingBalance ?? mt.newBalance)) : null,
           stmtPrev: single ? RC.appSign(kind, mt.prevBalance) : null, kind });
       }
@@ -1812,22 +1822,37 @@ function statementCheck(checks, idx) {
       ${res.prevDiff != null && Math.abs(res.prevDiff) >= 0.01 ? `<small style="margin-top:4px">The opening balance was already off by ${fmt(Math.abs(res.prevDiff))} before this statement — that part comes from an earlier period.</small>` : ''}</div>`
     : `<div class="hint" style="margin-top:0">This file has no closing balance, so only the transactions are compared.</div>`;
   const others = M.live(S, 'accounts').filter(a => a.id !== acc && !a.mortgageAccount);
-  const appOnly = res.appOnly.map(({ t, carried, late }) => `<div class="li" style="flex-wrap:wrap" data-ao="${t.id}">
+  // Same amount on another account's statement (or already ticked there) → likely charged on that card, or entered twice.
+  const twinElsewhere = t => t.type === 'transfer' ? null : M.live(S, 'transactions').find(o => o.id !== t.id && o.type === t.type && o.accountId !== acc &&
+    Math.abs(+o.amount - +t.amount) < 0.005 && Math.abs(M.parseYmd(o.date) - M.parseYmd(t.date)) / 864e5 <= 5 && (o.imported || o.checked?.[o.accountId]));
+  const appOnly = res.appOnly.map(({ t, carried, late }) => { const tw = twinElsewhere(t); return `<div class="li" style="flex-wrap:wrap" data-ao="${t.id}">
       <div class="grow">${esc(t.note || txLabel(t))}<small>${t.date}${t.posted?.[acc] ? ` · posted ${t.posted[acc]}` : ''} · ${txLabel(t)}</small></div><b class="${t.type === 'income' ? 'inc' : 'exp'}">${fmt(t.amount)}</b>
-      <div style="flex-basis:100%"><small class="sub2">${carried ? '⏳ Kept from the last statement and still not posted.' : late ? '⏳ Bought near the closing date — probably on the next statement.' : 'Not on this statement: wrong account, entered twice, or never charged?'}</small>
+      <div style="flex-basis:100%"><small class="sub2">${carried ? '⏳ Kept from the last statement and still not posted.' : late ? '⏳ Bought near the closing date — probably on the next statement.' : tw ? `💳 The same amount is on <b>${esc(M.accName(S, tw.accountId))}</b> (${tw.date}, ${esc(tw.note || '')}) — charged on that card? If it's already there, delete this one; otherwise move it.` : 'Not on this statement: wrong account, entered twice, or never charged? Until it is sorted out it throws off this balance and every later one.'}</small>
       <div class="btnrow" style="padding:6px 0 2px;flex-wrap:wrap">
         <button class="secondary" data-act2="keep">Next statement</button>
         ${t.type !== 'transfer' ? `<select data-act2="move" style="width:auto;margin:0;padding:6px"><option value="">Move to…</option>${others.map(a => `<option value="${a.id}">${esc(a.name)}</option>`).join('')}</select>` : ''}
-        <button class="secondary" data-act2="edit">Edit</button><button class="danger" data-act2="del">Delete</button></div></div></div>`).join('');
+        <button class="secondary" data-act2="edit">Edit</button><button class="danger" data-act2="del">Delete</button></div></div></div>`; }).join('');
   const dated = res.matched.filter(t => (t.posted?.[acc] || t.date) !== t.date);
+  // Matched items whose dates differ from the statement's: offer to use the statement's purchase and posted dates.
+  // (Transfers keep their date — it is the other account's date too; only the posting day on this card is set.)
+  const sd = c.stmtDates || {}, MON = d => MONTHS[+d.slice(5, 7) - 1];
+  const fixable = res.matched.filter(t => { const x = sd[t.id]; return x && (t.type !== 'transfer' && t.date !== x.date || (t.posted?.[acc] || t.date) !== x.posted); });
+  const pick = c.pick || (c.pick = new Set(fixable.map(t => t.id))), nPick = fixable.filter(t => pick.has(t.id)).length;
+  const fixRows = fixable.map(t => { const x = sd[t.id], nd = t.type === 'transfer' ? t.date : x.date, monthMove = nd.slice(0, 7) !== t.date.slice(0, 7);
+    return `<label class="li" style="gap:10px"><input type="checkbox" data-fx="${t.id}" ${pick.has(t.id) ? 'checked' : ''} style="width:auto;margin:0">
+      <div class="grow">${esc(t.note || txLabel(t))}<small>you: ${t.date}${t.posted?.[acc] && t.posted[acc] !== t.date ? ` (posted ${t.posted[acc]})` : ''} → statement: ${nd}${x.posted !== nd ? ` (posted ${x.posted})` : ''}${monthMove ? ` · <b>moves spending to ${MON(nd)}</b>` : ''}</small></div><b>${fmt(t.amount)}</b></label>`; }).join('');
   const body = openSheet(`Statement check${checks.length > 1 ? ` (${idx + 1}/${checks.length})` : ''}`, `
     <div class="hint" style="margin-top:0">💳 <b>${esc(accName)}</b> · ${c.from} → ${c.to}<br><small>${esc(c.file)}</small></div>
     ${bal}
     <div class="section-title">⚠️ In MoneyBook, not on this statement (${res.appOnly.length})</div>
     ${res.appOnly.length ? `<div class="list">${appOnly}</div>` : `<div class="hint">None — everything in MoneyBook for this period is on the statement.</div>`}
-    <details class="later"><summary>✅ Matched with the statement (${res.matched.length})${dated.length ? ` · ${dated.length} posted on a different day` : ''}</summary>
+    ${fixable.length ? `<div class="section-title">📅 Dates differ from the statement (${fixable.length})</div>
+      <div class="hint" style="margin-top:0">Use the statement's purchase and posting dates so this card is easy to match later. An item can move to the neighbouring month in spending reports.</div>
+      <div class="list">${fixRows}</div>
+      <div class="btnrow" style="padding:6px 0 0"><button class="primary" id="fixDates">Use statement dates (${nPick})</button><button class="secondary" id="fixNone">${nPick ? 'Untick all' : 'Tick all'}</button></div>` : ''}
+    <details class="later" open><summary>✅ Matched with the statement (${res.matched.length})${dated.length ? ` · ${dated.length} posted on a different day` : ''}</summary>
       <div class="list">${res.matched.map(t => `<div class="li"><div class="grow">${esc(t.note || txLabel(t))}<small>you: ${t.date}${(t.posted?.[acc] || t.date) !== t.date ? ` · statement: ${t.posted[acc]}` : ''}</small></div><b>${fmt(t.amount)}</b></div>`).join('') || '<div class="empty">None</div>'}</div></details>
-    <div class="hint">Purchase dates stay as you entered them (for monthly spending); the statement's posting date is saved alongside and used for this card's balance and billing cycle.</div>
+    <div class="hint">${fixable.length ? 'Items you leave unticked above keep the purchase date you entered (for monthly spending)' : 'Purchase dates stay as you entered them (for monthly spending)'}; the statement's posting date is saved alongside and used for this card's balance and billing cycle.</div>
     <div class="sticky-bar"><button class="primary" id="done" style="width:100%">${idx + 1 < checks.length ? 'Done — next statement' : 'Done'}</button></div>`);
   const t0 = id => M.get(S, 'transactions', id);
   body.querySelectorAll('[data-ao]').forEach(row => {
@@ -1843,6 +1868,18 @@ function statementCheck(checks, idx) {
       };
       if (el.tagName === 'SELECT') el.onchange = go; else el.onclick = go;
     });
+  });
+  body.querySelectorAll('[data-fx]').forEach(el => (el.onchange = () => { if (el.checked) pick.add(el.dataset.fx); else pick.delete(el.dataset.fx); statementCheck(checks, idx); }));
+  body.querySelector('#fixNone')?.addEventListener('click', () => { if (nPick) pick.clear(); else fixable.forEach(t => pick.add(t.id)); statementCheck(checks, idx); });
+  body.querySelector('#fixDates')?.addEventListener('click', () => {
+    let n = 0;
+    for (const t of fixable) {
+      if (!pick.has(t.id)) continue;
+      const x = sd[t.id]; if (t.type !== 'transfer') t.date = x.date;
+      RC.setPosted(t, acc, x.posted); M.put(S, 'transactions', t); n++;
+    }
+    if (!n) return toast('Nothing ticked');
+    commit(); toast(`${n} date${n === 1 ? '' : 's'} now match the statement`); statementCheck(checks, idx);
   });
   body.querySelector('#done').onclick = () => {
     for (const t of res.matched) { if (t.checked?.[acc] !== c.stmt) { RC.setChecked(t, acc, c.stmt); RC.setCarry(t, acc, null); M.put(S, 'transactions', t); } }
