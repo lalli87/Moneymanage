@@ -150,6 +150,11 @@ code { font-size: 12px; background: var(--line); padding: 1px 4px; border-radius
 .dupnote.linknote { color: var(--mute); }
 .pill { display: inline-block; font-size: 11px; padding: 1px 7px; border-radius: 9px; background: var(--line); color: var(--ink); margin-left: 4px; }
 .sticky-bar { position: sticky; bottom: calc(-20px - var(--safe-b)); background: var(--bg); padding: 10px 0 calc(10px + var(--safe-b)); margin-top: 8px; }
+/* Account detail: Add transaction / Edit / Export stay pinned at the bottom of the sheet while the list scrolls. */
+.acc-actions { display: flex; gap: 8px; z-index: 2; margin: 8px -16px 0; padding-left: 16px; padding-right: 16px; border-top: 1px solid var(--line); }
+.acc-actions button { margin: 0; white-space: nowrap; }
+.acc-actions #addHere { flex: 1 1 auto; }
+.acc-actions .secondary { flex: 0 0 auto; padding-left: 14px; padding-right: 14px; }
 
 /* budgets */
 .bar { height: 8px; border-radius: 4px; background: var(--line); margin: 6px 0 4px; overflow: hidden; }
