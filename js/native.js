@@ -63,8 +63,11 @@ export function rowsFromBlocks(res) {
 }
 
 // ---------- saving files (backup, CSV): the phone's share sheet — Drive, Files, email… ----------
-export async function saveFile(name, text) {
-  const { uri } = await Files.writeFile({ path: name, data: text, directory: 'CACHE', encoding: 'utf8' });
+export async function saveFile(name, data) {
+  // Text is written as UTF-8; binary (e.g. an Excel file) as base64, which is the plugin's default.
+  const bin = data instanceof Uint8Array;
+  const b64 = bin ? (() => { let s = ''; for (let i = 0; i < data.length; i += 0x8000) s += String.fromCharCode.apply(null, data.subarray(i, i + 0x8000)); return btoa(s); })() : null;
+  const { uri } = await Files.writeFile({ path: name, data: bin ? b64 : data, directory: 'CACHE', ...(bin ? {} : { encoding: 'utf8' }) });
   await Share.share({ title: name, files: [uri], dialogTitle: 'Save or send ' + name });
 }
 
