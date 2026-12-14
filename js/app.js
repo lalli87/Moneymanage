@@ -432,7 +432,7 @@ function viewAccounts() {
 // MoneyBook's Google app ID (identifies the app to Google — not a password or secret). Built in so any
 // device can just "Sign in with Google".
 const DEFAULT_CLIENT_ID = '722129310507-76tm17i5h6hshidt7siftlrggthrk4ed.apps.googleusercontent.com';
-const APP_VERSION = '2026.12.08-a';
+const APP_VERSION = '2026.12.14-a';
 function viewMore() {
   const item = (act, icon, t, sub = '') => `<div class="li" data-act="${act}"><span style="font-size:20px">${icon}</span><div class="grow">${t}${sub ? `<small>${sub}</small>` : ''}</div><span class="chev">›</span></div>`;
   const nm = M.live(S, 'mortgages').length, nr = M.live(S, 'recurring').length, nl = M.live(S, 'rules').length;
@@ -644,7 +644,7 @@ function editTxn(t, preset = {}, { returnTo } = {}) {
     syncRefundCat();
     if (!rfOn) {
       box.innerHTML = '';
-      const best = t.type === 'income' && amt() > 0 && rfCats().find(c => c.exact);
+      const best = t.type === 'income' && amt() > 0 && (rfCats().find(c => c.exact) || (f.note.value.trim() && rfCats().find(c => c.left >= amt() - 0.004 && I.similar(c.t.note || '', f.note.value))));
       const h = best ? `💡 Looks like money back for <b>${esc(best.t.note || txLabel(best.t))}</b> (${fmt(best.t.amount)}, ${best.t.date})${best.t.owed ? ` — ${esc(best.t.owed.who || '')} owes ${fmt(best.owe)}` : ''} <button type="button" class="secondary" data-link="${best.t.id}" style="padding:4px 10px;margin:4px 0 0">Link it</button>` : '';
       if (hint._h !== h) { hint._h = h; hint.innerHTML = h; }   // don't swap the button out from under a tap
       return;
@@ -1602,6 +1602,39 @@ function importReview(ctx) {
     I.markDuplicates(S, rows);
     rows.forEach(r => (r.on = (!r.dup || FIXES.has(r.dup.reason)) && !r.pending && !!r.accountId));
     st.rows = rows;
+    suggestRefundLinks(rows);
+  }
+  // ---- money back: a refund on the statement can be linked to its purchase, so the pair nets out in reports ----
+  // Purchases it could pay back: rows of this import (key "row:<i>") and expenses already in MoneyBook ("txn:<id>").
+  // Same store first; same-store purchases with enough left on them are the ones we pick automatically.
+  const linkable = r => r.on && r.type === 'income' && !(r.dup && FIXES.has(r.dup.reason));
+  function refundOptions(r, i, rows) {
+    const claimed = {};   // what other refunds in this import already take from each purchase
+    rows.forEach((o, k) => { if (k !== i && linkable(o) && o.link) claimed[o.link] = M.round2((claimed[o.link] || 0) + o.amount); });
+    const out = [];
+    rows.forEach((o, k) => {
+      if (k === i || !o.on || o.type !== 'expense' || o.dup || o.date > r.date) return;
+      const left = M.round2(o.amount - (claimed['row:' + k] || 0)); if (left <= 0.004) return;
+      const same = I.similar(o.desc, r.desc);
+      if (!same && Math.abs(o.amount - r.amount) > 0.005) return;
+      out.push({ key: 'row:' + k, label: o.desc, date: o.date, amount: o.amount, left, same, cat: o.categoryId, isNew: true });
+    });
+    for (const c of M.refundCandidates(S, { amount: r.amount, date: r.date, note: r.desc }, { months: S.settings.refundMonths || 6 })) {
+      const same = I.similar(c.t.note || c.t.desc || '', r.desc);
+      if (!same && !c.exact) continue;
+      const left = M.round2(c.left - (claimed['txn:' + c.t.id] || 0)); if (left <= 0.004) continue;
+      out.push({ key: 'txn:' + c.t.id, label: c.t.note || txLabel(c.t), date: c.t.date, amount: +c.t.amount, left, same, cat: c.t.categoryId });
+    }
+    // same store, then enough left to cover it, then the closest date
+    return out.sort((a, b) => (b.same - a.same) || ((b.left >= r.amount - 0.004) - (a.left >= r.amount - 0.004)) || b.date.localeCompare(a.date)).slice(0, 8);
+  }
+  function suggestRefundLinks(rows) {
+    rows.forEach((r, i) => {
+      r.link = '';
+      if (!linkable(r)) return;
+      const best = refundOptions(r, i, rows)[0];
+      if (best && best.same && best.left >= r.amount - 0.004) r.link = best.key;
+    });
   }
   function bankCategory(label, type) {
     if (!label) return '';
@@ -1639,6 +1672,8 @@ function importReview(ctx) {
       if (k === 'type') { r.type = e.target.value; r.categoryId = ''; r.other = ''; }
       if (k === 'cat') r.categoryId = e.target.value;
       if (k === 'other') r.other = e.target.value;
+      if (k === 'link') r.link = e.target.value;
+      if (k === 'on' || k === 'type') rows.forEach((o, j) => { if (o.link && !refundOptions(o, j, rows).some(x => x.key === o.link)) o.link = ''; });
       const sc = $('#sheet .sheet-body').scrollTop; render(); $('#sheet .sheet-body').scrollTop = sc;
     };
     body.querySelector('#rows').addEventListener('click', e => {   // "add as a new transaction instead" of correcting
@@ -1657,6 +1692,13 @@ function importReview(ctx) {
     else if (r.dup?.reason === 'amount') dupText = `✏️ Same purchase as “${esc(d.note || '')}” on ${d.date} — amount will change ${fmt(d.amount)} → ${fmt(r.amount)} (statement) <button type="button" class="secondary" data-asnew="${i}" style="padding:2px 8px;margin:4px 0 0;font-size:12px">It's a different purchase — add it</button>`;
     else if (r.pending) dupText = '⏳ Pending at the bank — import it after it posts';
     const typeSel = `<select data-k="type">${['expense', 'income', 'transfer'].map(t => `<option value="${t}" ${t === r.type ? 'selected' : ''}>${cap(t)}</option>`).join('')}</select>`;
+    const opts = linkable(r) ? refundOptions(r, i, st.rows) : [];
+    if (r.link && !opts.some(o => o.key === r.link)) r.link = '';
+    const link = opts.find(o => o.key === r.link);
+    const fullBack = link && link.left >= r.amount - 0.004;
+    const linkSel = opts.length ? `<select data-k="link" aria-label="Money back for a purchase"><option value="">Not a refund — count as income</option>${opts.map(o =>
+      `<option value="${o.key}" ${o.key === r.link ? 'selected' : ''}>↩️ Refund of ${esc(o.label)} · ${o.date.slice(5)} · ${fmt(o.amount)}${o.left < o.amount - 0.004 ? ` (${fmt(o.left)} left)` : ''}${o.isNew ? ' · in this import' : ''}</option>`).join('')}</select>` : '';
+    const linkNote = link ? `<div class="dupnote linknote">↩️ Nets out of <b>${esc(link.label)}</b>${link.cat ? ` (${esc(M.catLabel(S, link.cat))})` : ''}: counts as ${fmt(Math.max(0, link.left - r.amount))} instead of ${fmt(link.left)} in its own month${fullBack ? ', and none of this is income.' : `. The other ${fmt(r.amount - link.left)} counts as income (pick its category).`}</div>` : '';
     const second = r.type === 'transfer'
       ? `<select data-k="other"><option value="">${r.dir === 'in' ? 'Paid from…' : 'Paid to…'}</option>${M.live(S, 'accounts').filter(a => a.id !== r.accountId && !a.mortgageAccount).map(a => `<option value="${a.id}" ${a.id === r.other ? 'selected' : ''}>${esc(a.name)}</option>`).join('')}</select>`
       : `<select data-k="cat">${categoryOptions(r.type, r.categoryId)}</select>`;
@@ -1664,17 +1706,19 @@ function importReview(ctx) {
       <input type="checkbox" data-k="on" ${r.on ? 'checked' : ''} aria-label="Import this row">
       <div class="imp-main"><div>${esc(r.desc)}</div><small>${r.date}${r.posted ? ` · posted ${r.posted.slice(5)}` : ''}${r.dir === 'in' ? ' · money in' : ''}${multi ? ' · ' + esc(M.accName(S, r.accountId)) : ''}</small></div>
       <b class="${cls}">${fmt(r.amount)}</b>
-      ${r.on && !FIXES.has(r.dup?.reason) ? `<div class="imp-ctl">${typeSel}${second}</div>` : ''}
-      ${dupText ? `<div class="dupnote">${dupText}</div>` : ''}</div>`;
+      ${r.on && !FIXES.has(r.dup?.reason) ? `<div class="imp-ctl">${typeSel}${fullBack ? '' : second}</div>${linkSel ? `<div class="imp-ctl one">${linkSel}</div>` : ''}` : ''}
+      ${linkNote}${dupText ? `<div class="dupnote">${dupText}</div>` : ''}</div>`;
   }
   function doImport(all) {
     const rows = all.filter(r => r.on);
     if (!rows.length && !all.some(r => r.dup?.txnId)) return toast('Nothing selected');
     const noAcc = rows.filter(r => !FIXES.has(r.dup?.reason) && r.type === 'transfer' && !r.other);
     if (noAcc.length) return toast(`Pick the other account for ${noAcc.length} transfer${noAcc.length > 1 ? 's' : ''} (e.g. which bank paid the card)`, 4500);
-    const missing = rows.filter(r => !FIXES.has(r.dup?.reason) && r.type !== 'transfer' && !r.categoryId).length;
+    const linkOf = r => (linkable(r) && r.link) ? refundOptions(r, all.indexOf(r), all).find(o => o.key === r.link) : null;
+    const missing = rows.filter(r => !FIXES.has(r.dup?.reason) && r.type !== 'transfer' && !r.categoryId && !(linkOf(r)?.left >= r.amount - 0.004)).length;
     if (missing && !confirm(`${missing} selected row(s) have no category yet. Import them as Uncategorized anyway?`)) return;
-    let n = 0, u = 0, mv = 0;
+    let n = 0, u = 0, mv = 0, lk = 0;
+    const refunds = rows.map(r => [r, linkOf(r)]).filter(([, o]) => o);   // decided before anything is saved
     // Rows already in MoneyBook (unticked duplicates): remember which transaction they are and when they posted.
     for (const r of all) {
       if (r.on || r.dup?.reason !== 'existing') continue;
@@ -1701,6 +1745,17 @@ function importReview(ctx) {
       M.put(S, 'transactions', t); n++;
       if (t.type === 'expense' && t.categoryId) R.learn(S, r.desc, r.accountId, t.categoryId);
     }
+    // Refunds → link to the purchase (saved above, or already in MoneyBook). The purchase then counts at its net cost.
+    for (const [r, o] of refunds) {
+      const t = M.get(S, 'transactions', r.txnId);
+      const pid = o.key.startsWith('row:') ? all[+o.key.slice(4)].txnId : o.key.slice(4);
+      const p = pid && M.get(S, 'transactions', pid);
+      if (!t || !p || p.type !== 'expense') continue;
+      const amount = M.round2(Math.min(+t.amount, +p.amount - M.reimbursedOf(S, p.id))); if (amount <= 0.004) continue;
+      t.reimburses = [{ id: p.id, amount }];
+      if (amount >= +t.amount - 0.004) delete t.categoryId;   // shows as "↩️ Money back"
+      M.put(S, 'transactions', t); lk++;
+    }
     // Remember how to recognise these files and keep each card's statement history (for due-date reminders).
     for (const b of ctx.batches) {
       const a = M.get(S, 'accounts', b.accountId); if (!a || b.sectionAcc) { if (b.sectionAcc) saveSectionLabels(b); continue; }
@@ -1715,7 +1770,7 @@ function importReview(ctx) {
       if (mt?.plans?.length) { const by = new Map((a.plans || []).map(p => [p.start + '|' + p.original, p])); mt.plans.forEach(p => by.set(p.start + '|' + p.original, p)); a.plans = [...by.values()]; }
       M.put(S, 'accounts', a);
     }
-    commit(); toast(`Imported ${n} transaction${n === 1 ? '' : 's'}${mv ? `, moved ${mv} from the wrong account` : ''}${u ? `, corrected ${u}` : ''}`);
+    commit(); toast(`Imported ${n} transaction${n === 1 ? '' : 's'}${mv ? `, moved ${mv} from the wrong account` : ''}${u ? `, corrected ${u}` : ''}${lk ? `, linked ${lk} refund${lk === 1 ? '' : 's'} to the purchase` : ''}`);
     // Then check each statement against the app (not for screenshots — those are usually partial lists).
     const checks = [];
     ctx.batches.forEach((b, bi) => {
