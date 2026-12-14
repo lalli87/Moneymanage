@@ -2678,7 +2678,7 @@ function accountDetail(id, view = L.accView || 'daily', anchor, flashId) {
         <div style="text-align:right"><span class="inc">${fmt(r.dep)}</span><small>${fmt(r.net)}</small></div>
         <div style="text-align:right;min-width:92px"><span class="exp">${fmt(r.wd)}</span><small>(${fmt(r.end)})</small></div></div>`).join('')}</div>`;
   }
-  const body = openSheet(a.name, tabs + html + `<div class="btnrow" style="padding:12px 0 0"><button class="secondary" id="addHere">+ Add transaction</button><button class="secondary" id="editAcc">✏️ Edit account</button></div><div class="btnrow" style="padding:8px 0 0"><button class="secondary" id="expAcc">📤 Export to Excel / CSV</button></div>`);
+  const body = openSheet(a.name, tabs + html + `<div class="sticky-bar acc-actions"><button class="primary" id="addHere">+ Add transaction</button><button class="secondary" id="editAcc" aria-label="Edit account">✏️ Edit</button><button class="secondary" id="expAcc" aria-label="Export to Excel / CSV">📤 Export</button></div>`);
   body.querySelector('#av').onclick = e => { const b = e.target.closest('button'); if (b) accountDetail(id, b.dataset.v); };
   body.querySelector('#cy')?.addEventListener('click', e => {
     const b = e.target.closest('button'); if (!b) return;
