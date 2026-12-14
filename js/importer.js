@@ -471,7 +471,8 @@ function touches(t, accountId, dir) {
 /**
  * Mark duplicates on rows (mutates). Rows need .accountId and .dir.
  *  existing  – same account & direction & amount: within 6 days (similar text if >1 day apart), or up to 30 days
- *              when the text is similar or the amount has cents (not repeat payments)
+ *              when the text is similar or the amount has cents (not repeat payments). Rows may carry .from (the
+ *              statement period's first day): entries that belong to an earlier statement are never matched.
  *  scheduled – an auto-posted repeat payment close in amount (±15%) and date (±5 days): the import updates it
  *  batch     – identical entry from another file picked at the same time (overlapping statements/screenshots)
  */
@@ -479,7 +480,16 @@ export function markDuplicates(S, rows, { stmt } = {}) {
   const pool = live(S, 'transactions').filter(t => t.date <= addDays(todayStr(), 3));
   const used = new Set();
   // Already ticked off on another statement of this account → can't be on this one too.
-  const takenElsewhere = (t, acc, r) => t.checked?.[acc] && t.checked[acc] !== (r?.stmt || stmt);
+  // Also: already posted on this account before this statement's period, or bought well before the period
+  // (more than a few days before it started) and not carried over → it belongs to an earlier statement.
+  // Without this, a monthly bill (same amount, similar name, 30 days later) grabbed last month's entry
+  // and moved its posting date into this statement.
+  const takenElsewhere = (t, acc, r) => {
+    if (t.checked?.[acc] && t.checked[acc] !== (r?.stmt || stmt)) return true;
+    const from = r?.from; if (!from || t.carry?.[acc]) return false;
+    if (t.posted?.[acc] && t.posted[acc] < from) return true;
+    return t.date < addDays(from, -3);
+  };
   // Same amount on this account. Pass 1: within 6 days (posting can lag). Pass 2, for rows still unmatched:
   // up to 30 days when the name is similar or the amount is distinctive (has cents) — entries are often typed in
   // a week or more after the bank shows them. Repeat payments of the same amount (rent, bills) stay at 6 days.
