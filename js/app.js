@@ -433,7 +433,7 @@ function viewAccounts() {
 // MoneyBook's Google app ID (identifies the app to Google — not a password or secret). Built in so any
 // device can just "Sign in with Google".
 const DEFAULT_CLIENT_ID = '722129310507-76tm17i5h6hshidt7siftlrggthrk4ed.apps.googleusercontent.com';
-const APP_VERSION = '2026.12.14-c';
+const APP_VERSION = '2026.12.14-d';
 function viewMore() {
   const item = (act, icon, t, sub = '') => `<div class="li" data-act="${act}"><span style="font-size:20px">${icon}</span><div class="grow">${t}${sub ? `<small>${sub}</small>` : ''}</div><span class="chev">›</span></div>`;
   const nm = M.live(S, 'mortgages').length, nr = M.live(S, 'recurring').length, nl = M.live(S, 'rules').length;
@@ -546,6 +546,8 @@ function editTxn(t, preset = {}, { returnTo } = {}) {
       <label>Amount<input type="text" inputmode="decimal" data-money autocomplete="off" name="amount" value="${t.amount}" required></label></div>
       <label class="f-acc"><span class="lbl-acc">Account</span><select name="accountId">${accountOptions(t.accountId)}</select></label>
       <label class="f-to">To account<select name="toAccountId">${accountOptions(t.toAccountId, { allowEmpty: true })}</select></label>
+      <div id="postedBox" hidden><label><span id="postedLbl">Posted on card</span><input type="date" name="posted" value=""></label>
+        <div class="hint" style="margin-top:-6px">The day it shows on the statement. It decides the billing cycle. Leave empty to use the purchase date.</div></div>
       <label class="f-cat">Category<select name="categoryId"></select></label>
       <div class="f-split">
         <button type="button" id="splitBtn" class="secondary" style="width:100%;margin-bottom:10px">🧩 Split across categories (mixed bill)</button>
@@ -890,6 +892,18 @@ function editTxn(t, preset = {}, { returnTo } = {}) {
     } catch (err) { msg('Could not read receipt: ' + err.message); }
   };
 
+  // "Posted on card": the statement's posting day for the card this transaction touches (billing cycle, balance).
+  const postedAcc = () => { const a = f.accountId.value, b = t.type === 'transfer' ? f.toAccountId.value : '';
+    const isCard = id => id && X.accountKind(S, id) === 'card';
+    return isCard(a) || t.posted?.[a] ? a : isCard(b) || t.posted?.[b] ? b : ''; };
+  const showPosted = () => {
+    const acc = postedAcc(), box = body.querySelector('#postedBox');
+    box.hidden = !acc || t.type === 'mortgage';
+    if (acc) { body.querySelector('#postedLbl').textContent = `Posted on ${M.accName(S, acc)}`; if (f.posted.dataset.acc !== acc) { f.posted.value = t.posted?.[acc] || ''; f.posted.dataset.acc = acc; } }
+  };
+  showPosted();
+  f.accountId.addEventListener('change', showPosted); f.toAccountId.addEventListener('change', showPosted);
+  body.querySelector('#ttype').addEventListener('click', () => setTimeout(showPosted));
   if (!isNew) body.querySelector('#del').onclick = () => { if (confirm(M.reimbursedOf(S, t.id) ? 'Delete this purchase? The money paid back for it will count as income again.' : 'Delete this transaction?')) { M.remove(S, 'transactions', t.id); closeSheet(); commit(); buzz('medium'); toast('Deleted'); } };
   f.onsubmit = e => {
     e.preventDefault();
@@ -911,6 +925,18 @@ function editTxn(t, preset = {}, { returnTo } = {}) {
       else if (lines.length === 1) rec.categoryId = lines[0].categoryId;
       (items || []).filter(i => i.changed && i.categoryId && i.desc).forEach(i => R.learnItem(S, i.desc, i.categoryId));
       if (items?.length) { rec.items = items.map(i => ({ desc: i.desc || '', amount: M.round2(+i.amount || 0), categoryId: i.categoryId || '', ...(i.discount ? { discount: i.discount } : {}), ...(i.saving ? { saving: i.saving } : {}), ...(i.pb ? { pb: i.pb } : {}) })); rec.itemTax = itemTax || undefined; }
+    }
+    // Posting days: only for accounts this transaction still touches, never before the purchase date.
+    {
+      const keep = new Set([rec.accountId, rec.toAccountId].filter(Boolean)), pm = {};
+      for (const [k, v] of Object.entries(t.posted || {})) if (keep.has(k) && v > rec.date) pm[k] = v;
+      const pa = !body.querySelector('#postedBox').hidden && postedAcc();
+      if (pa) {
+        const v = f.posted.value;
+        if (v && v < rec.date) return toast('The posted date can’t be before the purchase date', 3500);
+        if (v && v > rec.date) pm[pa] = v; else delete pm[pa];
+      }
+      rec.posted = Object.keys(pm).length ? pm : undefined;
     }
     rec.mortgageId = t.type === 'mortgage' ? f.mortgageId.value : undefined;
     rec.prepayment = t.type === 'mortgage' ? f.prepayment.checked : undefined;
@@ -966,7 +992,7 @@ function editTxn(t, preset = {}, { returnTo } = {}) {
     if (t.type === 'expense' && rec.note) R.learn(S, rec.note, rec.accountId, rec.categoryId);
     const repeat = isNew && f.repeat.value;
     if (repeat) {
-      const { id, date, ...template } = rec;
+      const { id, date, posted, checked, carry, ...template } = rec;
       const r = { id: M.uid(), freq: repeat, interval: 1, startDate: date, template };
       M.put(S, 'recurring', r);
       M.materialize(S);
@@ -1832,11 +1858,11 @@ function statementCheck(checks, idx) {
         <button class="secondary" data-act2="keep">Next statement</button>
         ${t.type !== 'transfer' ? `<select data-act2="move" style="width:auto;margin:0;padding:6px"><option value="">Move to…</option>${others.map(a => `<option value="${a.id}">${esc(a.name)}</option>`).join('')}</select>` : ''}
         <button class="secondary" data-act2="edit">Edit</button><button class="danger" data-act2="del">Delete</button></div></div></div>`; }).join('');
-  const dated = res.matched.filter(t => (t.posted?.[acc] || t.date) !== t.date);
+  const dated = res.matched.filter(t => RC.effDate(t, acc) !== t.date);
   // Matched items whose dates differ from the statement's: offer to use the statement's purchase and posted dates.
   // (Transfers keep their date — it is the other account's date too; only the posting day on this card is set.)
   const sd = c.stmtDates || {}, MON = d => MONTHS[+d.slice(5, 7) - 1];
-  const fixable = res.matched.filter(t => { const x = sd[t.id]; return x && (t.type !== 'transfer' && t.date !== x.date || (t.posted?.[acc] || t.date) !== x.posted); });
+  const fixable = res.matched.filter(t => { const x = sd[t.id]; return x && (t.type !== 'transfer' && t.date !== x.date || RC.effDate(t, acc) !== x.posted); });
   const pick = c.pick || (c.pick = new Set(fixable.map(t => t.id))), nPick = fixable.filter(t => pick.has(t.id)).length;
   const fixRows = fixable.map(t => { const x = sd[t.id], nd = t.type === 'transfer' ? t.date : x.date, monthMove = nd.slice(0, 7) !== t.date.slice(0, 7);
     return `<label class="li" style="gap:10px"><input type="checkbox" data-fx="${t.id}" ${pick.has(t.id) ? 'checked' : ''} style="width:auto;margin:0">
@@ -1851,7 +1877,7 @@ function statementCheck(checks, idx) {
       <div class="list">${fixRows}</div>
       <div class="btnrow" style="padding:6px 0 0"><button class="primary" id="fixDates">Use statement dates (${nPick})</button><button class="secondary" id="fixNone">${nPick ? 'Untick all' : 'Tick all'}</button></div>` : ''}
     <details class="later" open><summary>✅ Matched with the statement (${res.matched.length})${dated.length ? ` · ${dated.length} posted on a different day` : ''}</summary>
-      <div class="list">${res.matched.map(t => `<div class="li"><div class="grow">${esc(t.note || txLabel(t))}<small>you: ${t.date}${(t.posted?.[acc] || t.date) !== t.date ? ` · statement: ${t.posted[acc]}` : ''}</small></div><b>${fmt(t.amount)}</b></div>`).join('') || '<div class="empty">None</div>'}</div></details>
+      <div class="list">${res.matched.map(t => `<div class="li"><div class="grow">${esc(t.note || txLabel(t))}<small>you: ${t.date}${RC.effDate(t, acc) !== t.date ? ` · statement: ${t.posted[acc]}` : ''}</small></div><b>${fmt(t.amount)}</b></div>`).join('') || '<div class="empty">None</div>'}</div></details>
     <div class="hint">${fixable.length ? 'Items you leave unticked above keep the purchase date you entered (for monthly spending)' : 'Purchase dates stay as you entered them (for monthly spending)'}; the statement's posting date is saved alongside and used for this card's balance and billing cycle.</div>
     <div class="sticky-bar"><button class="primary" id="done" style="width:100%">${idx + 1 < checks.length ? 'Done — next statement' : 'Done'}</button></div>`);
   const t0 = id => M.get(S, 'transactions', id);

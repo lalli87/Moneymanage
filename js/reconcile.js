@@ -5,7 +5,8 @@
 //   t.carry   = { [accountId]: statementDate } wasn't on that statement; expected on a later one
 import * as M from './model.js';
 
-export const effDate = (t, acc) => t.posted?.[acc] || t.date;
+// A posting day before the purchase day can't be right (left over from an earlier date): use the purchase day then.
+export const effDate = (t, acc) => (t.posted?.[acc] && t.posted[acc] > t.date ? t.posted[acc] : t.date);
 export const touchesAcc = (t, acc) => t.accountId === acc || (t.type === 'transfer' && t.toAccountId === acc);
 export const signedFor = (t, acc) => ((t.type === 'income' && t.accountId === acc) || (t.type === 'transfer' && t.toAccountId === acc) ? +t.amount : -t.amount);
 const mapSet = (t, k, acc, v) => { const m = { ...(t[k] || {}) }; if (v == null) delete m[acc]; else m[acc] = v; t[k] = Object.keys(m).length ? m : undefined; };
