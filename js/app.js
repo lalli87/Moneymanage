@@ -10,6 +10,7 @@ import * as N from './native.js';
 import * as A from './ai.js';
 import * as PB from './prices.js';
 import * as RC from './reconcile.js';
+import * as EX from './export.js';
 
 // ---------- globals ----------
 let S;                                   // synced app state
@@ -432,7 +433,7 @@ function viewAccounts() {
 // MoneyBook's Google app ID (identifies the app to Google — not a password or secret). Built in so any
 // device can just "Sign in with Google".
 const DEFAULT_CLIENT_ID = '722129310507-76tm17i5h6hshidt7siftlrggthrk4ed.apps.googleusercontent.com';
-const APP_VERSION = '2026.12.14-a';
+const APP_VERSION = '2026.12.14-b';
 function viewMore() {
   const item = (act, icon, t, sub = '') => `<div class="li" data-act="${act}"><span style="font-size:20px">${icon}</span><div class="grow">${t}${sub ? `<small>${sub}</small>` : ''}</div><span class="chev">›</span></div>`;
   const nm = M.live(S, 'mortgages').length, nr = M.live(S, 'recurring').length, nl = M.live(S, 'rules').length;
@@ -450,6 +451,7 @@ function viewMore() {
     ${item('owedScreen', '👥', 'Owed to me', (() => { const o = M.owedList(S); return o.length ? `${fmt(o.reduce((a, t) => a + M.owedLeft(S, t), 0))} from ${o.length} purchase${o.length === 1 ? '' : 's'}` : 'Purchases someone will pay you back for'; })())}
     ${A.enabled() ? item('askScreen', '💬', 'Ask MoneyBook', 'Questions about your money, answered from your data') : ''}
     ${item('taxReports', '🧾', 'Rental & business reports', 'Tax-year totals, rental share, HST')}
+    ${item('exportTxns', '📤', 'Export transactions (Excel / CSV)', 'One account or all, by statement period — to compare with your bank or card statement')}
     ${item('importStatement', '📥', 'Import statement, CSV or screenshots', 'PDF statements, bank CSV files, banking-app screenshots')}
     ${item('dupScan', '🧹', 'Find duplicate entries', 'Clean up anything recorded twice')}
   </div><div class="menu">
@@ -1367,7 +1369,7 @@ function syncScreen() {
     <div class="pad hint" style="padding-top:0">${vault ? '🔐 <b>On.</b> Your sync file and new backups are encrypted on this device before upload — Google, or anyone who gets into your Google account, sees only scrambled data.' : '<b>Off.</b> Turn on to encrypt your sync file and backups with a passphrase only you know.'}</div>
     <div class="btnrow" style="padding:0">${vault ? '<button class="secondary" id="encChg">Change passphrase</button><button class="secondary" id="encOff">Turn off</button>' : '<button class="primary" id="encOn">Turn on encryption</button>'}</div>
     <div class="section-title">Backup</div>
-    <div class="btnrow" style="padding:0"><button class="secondary" id="exp">Export backup (.json)</button><button class="secondary" id="imp">Import backup</button><button class="secondary" id="csv">Export CSV</button></div>
+    <div class="btnrow" style="padding:0"><button class="secondary" id="exp">Export backup (.json)</button><button class="secondary" id="imp">Import backup</button><button class="secondary" id="csv">Export CSV</button><button class="secondary" id="xlsx">Export Excel / by account…</button></div>
     <input type="file" id="impFile" accept=".json,application/json" hidden>
     <div class="hint">“Import backup” also accepts a MoneyBook setup file (card numbers, statement cycles, mortgage details).</div>
     <div class="row"><button class="danger" id="out">Sign out of Google on this device</button></div>`);
@@ -1385,6 +1387,7 @@ function syncScreen() {
       t.note || '', t.desc || '', map[t.id]?.principal ?? '', map[t.id]?.interest ?? '']));
     download(`moneybook-${today()}.csv`, rows.map(r => r.map(v => `"${String(v).replace(/"/g, '""')}"`).join(',')).join('\n'), 'text/csv');
   };
+  body.querySelector('#xlsx').onclick = () => exportScreen();
   body.querySelector('#imp').onclick = () => body.querySelector('#impFile').click();
   body.querySelector('#impFile').onchange = async e => {
     const file = e.target.files[0]; if (!file) return;
@@ -2638,7 +2641,7 @@ function accountDetail(id, view = L.accView || 'daily', anchor, flashId) {
         <div style="text-align:right"><span class="inc">${fmt(r.dep)}</span><small>${fmt(r.net)}</small></div>
         <div style="text-align:right;min-width:92px"><span class="exp">${fmt(r.wd)}</span><small>(${fmt(r.end)})</small></div></div>`).join('')}</div>`;
   }
-  const body = openSheet(a.name, tabs + html + `<div class="btnrow" style="padding:12px 0 0"><button class="secondary" id="addHere">+ Add transaction</button><button class="secondary" id="editAcc">✏️ Edit account</button></div>`);
+  const body = openSheet(a.name, tabs + html + `<div class="btnrow" style="padding:12px 0 0"><button class="secondary" id="addHere">+ Add transaction</button><button class="secondary" id="editAcc">✏️ Edit account</button></div><div class="btnrow" style="padding:8px 0 0"><button class="secondary" id="expAcc">📤 Export to Excel / CSV</button></div>`);
   body.querySelector('#av').onclick = e => { const b = e.target.closest('button'); if (b) accountDetail(id, b.dataset.v); };
   body.querySelector('#cy')?.addEventListener('click', e => {
     const b = e.target.closest('button'); if (!b) return;
@@ -2663,6 +2666,65 @@ function accountDetail(id, view = L.accView || 'daily', anchor, flashId) {
   body.querySelector('#addHere').onclick = () => editTxn(null, { accountId: id }, { returnTo: back });
   if (flashId) setTimeout(() => body.querySelector('.tx.flash')?.scrollIntoView({ block: 'center', behavior: 'smooth' }), 60);
   body.querySelector('#editAcc').onclick = () => editAccount(a);
+  body.querySelector('#expAcc').onclick = () => {
+    let from, to;
+    if (view === 'daily') { const [y, mo] = anchor.split('-').map(Number), cb = byCycle && cycleBounds(a, anchor); from = cb ? cb.from : `${anchor}-01`; to = cb ? cb.to : M.ymd(new Date(y, mo, 0)); }
+    exportScreen({ accountId: id, from, to, by: byCycle ? 'posted' : undefined, back: () => accountDetail(id, view, anchor) });
+  };
+}
+
+// ---------- export transactions (CSV / Excel) to line up with a statement ----------
+function exportScreen(init = {}) {
+  const st = { accountId: init.accountId || L.expAcc || '', by: init.by || L.expBy || 'posted', fmt: L.expFmt || 'xlsx', period: '', from: init.from, to: init.to };
+  const accs = M.live(S, 'accounts').filter(a => !a.hidden || a.id === st.accountId);
+  const t0 = today(), ym = t0.slice(0, 7), [y, m] = ym.split('-').map(Number);
+  const presets = [
+    ['m0', 'This month', `${ym}-01`, t0], ['m1', 'Last month', M.ymd(new Date(y, m - 2, 1)), M.ymd(new Date(y, m - 1, 0))],
+    ['m3', 'Last 3 months', M.ymd(new Date(y, m - 3, 1)), t0], ['y0', 'This year', `${y}-01-01`, t0], ['y1', 'Last year', `${y - 1}-01-01`, `${y - 1}-12-31`],
+  ];
+  const draw = () => {
+    const a = st.accountId && M.get(S, 'accounts', st.accountId);
+    const pers = a ? EX.statementPeriods(S, a) : [];
+    if (!st.period) {
+      const hit = st.from && pers.findIndex(p => p.from === st.from && p.to === st.to);
+      st.period = st.from ? (hit >= 0 ? 's' + hit : 'custom') : pers.length ? 's0' : 'm1';
+    }
+    if (st.period.startsWith('s') && !pers[+st.period.slice(1)]) st.period = 'm1';
+    const per = st.period.startsWith('s') ? pers[+st.period.slice(1)] : null, pre = presets.find(p => p[0] === st.period);
+    if (per) { st.from = per.from; st.to = per.to; } else if (pre) { st.from = pre[2]; st.to = pre[3]; }
+    const res = EX.build(S, { accountIds: a ? [a.id] : null, from: st.from, to: st.to, by: st.by, period: per });
+    const n = res.parts.reduce((x, p) => x + p.rows.length, 0), p0 = a && res.parts[0];
+    const flagged = res.parts.reduce((x, p) => x + p.rows.filter(r => r.flag).length, 0);
+    const body = openSheet('Export transactions', `<form id="f">
+      <label>Account<select name="acc"><option value="">All accounts</option>${accs.map(x => `<option value="${x.id}" ${x.id === st.accountId ? 'selected' : ''}>${esc(x.name)}</option>`).join('')}</select></label>
+      <label>Period<select name="per">${pers.map((p, i) => `<option value="s${i}" ${st.period === 's' + i ? 'selected' : ''}>Statement ${p.to} (${md(p.from)} – ${md(p.to)})${p.real ? '' : ' · estimated'}</option>`).join('')}
+        ${presets.map(p => `<option value="${p[0]}" ${st.period === p[0] ? 'selected' : ''}>${p[1]}</option>`).join('')}<option value="custom" ${st.period === 'custom' ? 'selected' : ''}>Custom dates…</option></select></label>
+      ${st.period === 'custom' ? `<div class="two"><label>From<input type="date" name="from" value="${st.from || ''}"></label><label>To<input type="date" name="to" value="${st.to || ''}"></label></div>` : `<div class="hint" style="margin-top:-4px">${st.from} to ${st.to}</div>`}
+      <div class="hint" style="color:var(--ink);font-weight:600">Which date decides the period</div>
+      <div class="seg" id="by"><button type="button" data-v="posted" class="${st.by === 'posted' ? 'on' : ''}">Posted date (like the statement)</button><button type="button" data-v="date" class="${st.by === 'date' ? 'on' : ''}">Purchase date</button></div>
+      <div class="card" style="margin:8px 0">${n} transaction${n === 1 ? '' : 's'}${p0 ? ` · opening ${fmt(p0.opening)} · closing ${fmt(p0.closing)}${per?.stmtBalance != null ? ` · statement ${fmt(per.stmtBalance)} · <b class="${Math.abs(p0.closing - per.stmtBalance) > 0.004 ? 'exp' : 'inc'}">difference ${fmt(M.round2(p0.closing - per.stmtBalance))}</b>` : ''}` : ''}
+        ${flagged ? `<br><small>${flagged} flagged in the “Check this” column (possible duplicates, timing).</small>` : ''}${p0?.card ? '<br><small>Card amounts are shown like the statement: purchases +, payments −.</small>' : ''}</div>
+      <div class="btnrow" style="padding:0"><button type="button" class="primary" data-fmt="xlsx">📊 Excel (.xlsx)</button><button type="button" class="secondary" data-fmt="csv">📄 CSV</button></div>
+      <div class="hint">The file is made on this device. Excel has a Summary sheet (opening, money out, money in, closing, statement balance) and a Transactions sheet with filters.</div>
+      ${init.back ? '<div class="row"><button type="button" class="secondary" id="back">‹ Back to account</button></div>' : ''}</form>`);
+    if (init.back) sheetReturn = init.back;
+    const f = body.querySelector('#f');
+    f.acc.onchange = () => { st.accountId = f.acc.value; L.expAcc = st.accountId; saveLocal(); st.period = ''; st.from = st.to = undefined; draw(); };
+    f.per.onchange = () => { st.period = f.per.value; draw(); };
+    f.from?.addEventListener('change', () => { st.from = f.from.value; draw(); });
+    f.to?.addEventListener('change', () => { st.to = f.to.value; draw(); });
+    body.querySelector('#by').onclick = e => { const b = e.target.closest('button'); if (b) { st.by = b.dataset.v; L.expBy = st.by; saveLocal(); draw(); } };
+    body.querySelector('#back')?.addEventListener('click', init.back);
+    body.querySelectorAll('[data-fmt]').forEach(b => (b.onclick = () => {
+      if (!st.from || !st.to || st.from > st.to) return toast('Pick a valid date range');
+      if (!n) return toast('No transactions in that period');
+      L.expFmt = b.dataset.fmt; saveLocal();
+      const name = `moneybook-${a ? a.name.replace(/[^\w-]+/g, '-').replace(/^-|-$/g, '').toLowerCase() : 'all'}-${st.from}-to-${st.to}`;
+      if (b.dataset.fmt === 'csv') download(name + '.csv', EX.toCsv(res), 'text/csv');
+      else download(name + '.xlsx', EX.toXlsx(res), 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet');
+    }));
+  };
+  draw();
 }
 
 // ---------- suggested categories (adds only what you don't already have) ----------
@@ -2813,7 +2875,7 @@ const actions = {
   welcomeSignIn: async () => { L.clientId = DEFAULT_CLIENT_ID; saveLocal(); await doSync(true).catch(() => {}); if (L.lastSync) L.welcomeDone = true; else delete L.clientId; saveLocal(); render(); },
   welcomeFresh: () => { L.welcomeDone = true; saveLocal(); render(); },
   catPackReview: () => { catPackDone(); suggestedCategories('expense'); }, catPackDismiss: () => { catPackDone(); render(); },
-  receiptRules, syncScreen, settings, importStatement, dupScan, suggestions, forceUpdate, aiScreen, askScreen, forecast: forecastScreen, budgets: budgetsScreen, priceBook: () => priceBook(), owedScreen: () => owedScreen(), gotPaid: el => gotPaid(el.dataset.id), taxReports: () => taxReports(), lockSettings, backupsScreen,
+  receiptRules, syncScreen, settings, importStatement, dupScan, suggestions, forceUpdate, aiScreen, askScreen, forecast: forecastScreen, budgets: budgetsScreen, priceBook: () => priceBook(), owedScreen: () => owedScreen(), exportTxns: () => exportScreen(), gotPaid: el => gotPaid(el.dataset.id), taxReports: () => taxReports(), lockSettings, backupsScreen,
   payCard: el => { const id = el.dataset.id; editTxn(null, { type: 'transfer', amount: +el.dataset.amt || '', accountId: I.usualPayer(S, id) || defaultAccount(), toAccountId: id, note: 'Card payment' }); },
   addBill: el => { const r = M.get(S, 'recurring', el.dataset.id); if (r) editTxn(null, { ...r.template, date: el.dataset.date <= today() ? el.dataset.date : today() }); },
   skipBill: el => { const r = M.get(S, 'recurring', el.dataset.id); if (r) { r.dismissed = [...(r.dismissed || []), el.dataset.date].slice(-12); M.put(S, 'recurring', r); commit(); toast('Skipped this time'); } },
