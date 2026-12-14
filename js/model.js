@@ -338,7 +338,7 @@ export function balances(s, asOf = todayStr()) {
   for (const a of live(s, 'accounts')) b[a.id] = +a.opening || 0;
   const add = (id, v) => { if (id in b) b[id] += v; };
   // Each side counts from the day it posted to that account when a statement told us (t.posted), else its date.
-  const on = (t, id) => (t.posted?.[id] || t.date) <= asOf;
+  const on = (t, id) => (t.posted?.[id] > t.date ? t.posted[id] : t.date) <= asOf;   // a posting day before the purchase is ignored
   for (const t of live(s, 'transactions')) {
     if (t.date > asOf) continue; // scheduled: not yet real
     const a = +t.amount || 0;

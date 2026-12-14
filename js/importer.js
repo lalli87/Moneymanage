@@ -487,7 +487,7 @@ export function markDuplicates(S, rows, { stmt } = {}) {
   const takenElsewhere = (t, acc, r) => {
     if (t.checked?.[acc] && t.checked[acc] !== (r?.stmt || stmt)) return true;
     const from = r?.from; if (!from || t.carry?.[acc]) return false;
-    if (t.posted?.[acc] && t.posted[acc] < from) return true;
+    if (t.posted?.[acc] && t.posted[acc] >= t.date && t.posted[acc] < from) return true;
     return t.date < addDays(from, -3);
   };
   // Same amount on this account. Pass 1: within 6 days (posting can lag). Pass 2, for rows still unmatched:
