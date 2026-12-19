@@ -188,24 +188,43 @@ export function fillMissing(first, second) {
 const tidyName = d => d.replace(/(\w)\]\s?(\w)/g, '$1l$2').replace(/[|\[\]{}©®“”‘’"_~]/g, ' ').replace(/^(?:(?:[a-z]|[^A-Za-z0-9\s$]+)\s+)+/, '').replace(/\s+/g, ' ').trim();
 // Some stores print the price after the discount and then "Saving 3.00" underneath (Food Basics, FreshCo);
 // others print the full price and then the discount (Costco). Whichever reading makes the items add up to the
-// receipt's subtotal wins — all discounts, none, or (for a mix) the combination that matches.
-export function reconcileDiscounts(items, target) {
+// receipt's subtotal wins. Each discounted item is either right as it is (amount already after the discount),
+// or its discount was already in the printed price (add it back, keep it as a "saved" note), or — with
+// { gross: true }, for readings that may not have taken it off — still to be subtracted. Fewest changes win.
+export function reconcileDiscounts(items, target, { gross = false } = {}) {
   const d = items.filter(i => i.discount);
   if (target == null || !d.length) return;
-  const sum = () => round2(items.reduce((a, i) => a + i.amount, 0));
   const ok = v => Math.abs(v - target) < 0.015;
-  const base = sum();
+  const base = round2(items.reduce((a, i) => a + i.amount, 0));
   if (ok(base)) return;
-  const undo = list => list.forEach(i => { i.amount = round2(i.amount + i.discount); i.saving = i.discount; delete i.discount; });
-  const all = round2(d.reduce((a, i) => a + i.discount, 0));
-  if (ok(base + all)) return undo(d);
-  if (d.length <= 12) for (let mask = 1; mask < 1 << d.length; mask++) {
-    let add = 0; d.forEach((i, k) => { if (mask & (1 << k)) add += i.discount; });
-    if (ok(base + add)) return undo(d.filter((_, k) => mask & (1 << k)));
+  const states = gross ? 3 : 2, n = d.length;
+  if (n > (gross ? 8 : 12)) return;
+  let best = null, bestChanges = Infinity;
+  for (let combo = 1; combo < states ** n; combo++) {
+    let add = 0, changes = 0, c = combo; const pick = [];
+    for (let k = 0; k < n; k++) { const st = c % states; c = Math.floor(c / states); pick.push(st); if (st) changes++; add += st === 1 ? d[k].discount : st === 2 ? -d[k].discount : 0; }
+    if (changes < bestChanges && ok(base + add)) { best = pick; bestChanges = changes; }
   }
+  if (!best) return;
+  d.forEach((i, k) => {
+    if (best[k] === 1) { i.amount = round2(i.amount + i.discount); i.saving = i.discount; delete i.discount; }
+    else if (best[k] === 2) i.amount = round2(i.amount - i.discount);
+  });
+}
+// Claude's reading: it gives the printed price and the discount; the item's amount is what was paid after it.
+// If it left the price out or gave an amount that still includes the discount, the subtotal sorts it out.
+export function netAiItems(items, subtotal) {
+  for (const i of items) {
+    const price = +i.price, disc = +i.discount || 0;
+    if (disc && price > disc) i.amount = round2(price - disc);
+    delete i.price;
+  }
+  reconcileDiscounts(items, subtotal, { gross: true });
+  return items;
 }
 export function parseItems(text) {
-  const items = []; let tax = 0, subtotal = null, total = null, pending = null;
+  const items = [], early = []; let tax = 0, subtotal = null, total = null, pending = null;
+  const takeOff = (it, off) => { it.amount = round2(it.amount - off); it.discount = round2((it.discount || 0) + off); };
   for (const raw of text.split(/\r?\n/)) {
     const l = raw.replace(/\s+/g, ' ').trim(); if (!l) continue;
     if (/^\W*\d+\s*@/.test(l) || /\d{1,2}:\d{2}:\d{2}|\b\d{2}\/\d{2}\/\d{2,4}\b|\b\d{1,2}:\d{2}\s?[AP]\.?M\b|\b(jan|feb|mar|apr|may|jun|jul|aug|sep|oct|nov|dec)[a-z]*\.?\s+\d{1,2},?\s+20\d{2}/i.test(l)) continue;   // quantity, date and time lines
@@ -243,15 +262,21 @@ export function parseItems(text) {
     if (isDisc) {
       const off = Math.abs(amt);
       const prev = items[items.length - 1];
-      const target = (code && items.find(i => i.code === code[1] && i.amount > off)) || (prev && prev.amount > off ? prev : null);
-      if (target) { target.amount = round2(target.amount - off); target.discount = round2((target.discount || 0) + off); }
+      const target = (code && items.findLast(i => i.code === code[1] && i.amount > off)) || (prev && prev.amount > off ? prev : null);
+      if (target) takeOff(target, off);
+      // Nothing above it fits: a coupon printed above its item (a "/ MULTIPLE" line read out of order, or the
+      // first line) comes off the next item that fits — the one it names, if it names one.
+      else if (!prev || /^\W*0{3,}\d*\s*\//.test(desc)) early.push({ off, code: code?.[1] });
       else if (prev) prev.saving = round2((prev.saving || 0) + off);                                 // bigger than the price: only a "you saved" note
       continue;
     }
     if (NOT_ITEM.test(desc) || letters.length < 2) continue;
     const ic = desc.match(/(\d{3,14})\s+(?=\S*[A-Za-z])/);
     const name = tidyName(desc.replace(/\s*\$?\d{1,4}[.,]\d{2}\s*[A-Z]{0,3}\s*$/, '')).replace(/^.{0,12}?\d{3,7}\s+(?=\S*[A-Za-z])/, '').replace(/^[^A-Za-z0-9]+/, '').replace(/[^A-Za-z0-9%)]+$/, '').trim() || desc;
-    items.push({ desc: name, amount: round2(amt), ...(ic ? { code: ic[1] } : {}), ...(p.guessed ? { guessed: true } : {}) });
+    const it = { desc: name, amount: round2(amt), ...(ic ? { code: ic[1] } : {}), ...(p.guessed ? { guessed: true } : {}) };
+    items.push(it);
+    const e = early.findIndex(x => (x.code ? x.code === it.code : true) && it.amount > x.off);
+    if (e >= 0) takeOff(it, early.splice(e, 1)[0].off);
   }
   // A misread SUBTOTAL line looks like one big item at the end: drop it.
   const last = items[items.length - 1];
@@ -259,6 +284,8 @@ export function parseItems(text) {
     const rest = round2(items.slice(0, -1).reduce((a, i) => a + i.amount, 0));
     if ((subtotal != null && Math.abs(last.amount - subtotal) < 0.01) || Math.abs(last.amount - rest) <= Math.max(0.05, rest * 0.25) && last.amount > 40 && !last.code) { items.pop(); subtotal = subtotal ?? last.amount; }
   }
+  // A coupon whose item never turned up: the last item it fits.
+  for (const x of early) { const t = [...items].reverse().find(i => i.amount > x.off); if (t) takeOff(t, x.off); }
   tax = round2(tax);
   if (subtotal == null && total != null && items.length) subtotal = round2(total - tax);
   reconcileDiscounts(items, subtotal);

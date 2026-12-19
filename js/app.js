@@ -749,7 +749,7 @@ function editTxn(t, preset = {}, { returnTo } = {}) {
     const sum = M.round2(items.reduce((a, x) => a + (+x.amount || 0), 0)), gap = M.round2(amt() - sum - itemTax);
     el.innerHTML = `<small>${items.length} item${items.length === 1 ? '' : 's'} — edit any name, price or category; the split follows (categories are remembered next time)</small>` +
       items.map((it, i) => `<div style="display:grid;grid-template-columns:1fr 84px 34px;gap:4px 6px;align-items:center;padding:6px 0;border-bottom:1px solid var(--line)" data-it="${i}">
-        <div><input data-k="idesc" placeholder="Item name" value="${esc(it.desc || '')}" style="margin:0;padding:6px;font-size:13px">${it.discount ? ` <span class="pill">−${fmt(it.discount)} discount</span>` : ''}${it.saving ? ` <span class="pill" style="opacity:.7">saved ${fmt(it.saving)}</span>` : ''}${it.guessed || it.noPrice ? ' <span class="pill" style="background:var(--sched);color:#fff">check price</span>' : ''}${it.how === 'store' ? ' <span class="pill">store usual</span>' : !it.categoryId ? ' <span class="pill" style="background:var(--sched);color:#fff">pick</span>' : ''}</div>
+        <div><input data-k="idesc" placeholder="Item name" value="${esc(it.desc || '')}" style="margin:0;padding:6px;font-size:13px">${it.discount ? ` <span class="pill" title="The price shown is after the discount">After −${fmt(it.discount)} discount (was ${fmt(M.round2(+it.amount + it.discount))})</span>` : ''}${it.saving ? ` <span class="pill" style="opacity:.7" title="The receipt printed the price after the saving">After ${fmt(it.saving)} saving (was ${fmt(M.round2(+it.amount + it.saving))})</span>` : ''}${it.guessed || it.noPrice ? ' <span class="pill" style="background:var(--sched);color:#fff">check price</span>' : ''}${it.how === 'store' ? ' <span class="pill">store usual</span>' : !it.categoryId ? ' <span class="pill" style="background:var(--sched);color:#fff">pick</span>' : ''}</div>
         <input data-k="iamt" type="text" inputmode="decimal" data-money autocomplete="off" value="${(+it.amount).toFixed(2)}" style="margin:0;padding:6px;font-size:13px;text-align:right">
         <button type="button" class="secondary" data-k="ix" style="padding:6px 0;margin:0" aria-label="Remove item">✕</button>
         <select data-k="icat" style="grid-column:1/4;margin:0;padding:6px;font-size:13px">${categoryOptions('expense', it.categoryId)}</select>
@@ -845,7 +845,7 @@ function editTxn(t, preset = {}, { returnTo } = {}) {
           else ai = await A.readReceipt(S, { file });
           r = { total: +ai.total || 0, date: /^\d{4}-\d{2}-\d{2}$/.test(ai.date || '') ? ai.date : '', merchant: ai.store || '', last4: ai.card_last4 || '' };
           pi = { items: ai.items, tax: M.round2(+ai.tax || 0), subtotal: ai.subtotal != null ? M.round2(+ai.subtotal) : null, total: r.total };
-          R.reconcileDiscounts(pi.items, pi.subtotal);
+          R.netAiItems(pi.items, pi.subtotal);
           text = [r.merchant, ...ai.items.map(i => `${i.desc} ${(+i.amount).toFixed(2)}`)].join('\n');
         } catch (e) { aiNote = `Claude couldn’t read it (${e.message}), so the built-in reader was used — check every price.`; msg(aiNote); r = pi = null; }
       } else aiNote = A.enabled() ? 'Read with the built-in reader (Claude is off for receipts in More › AI assistant).'

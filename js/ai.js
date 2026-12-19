@@ -89,8 +89,9 @@ const RECEIPT_TOOL = {
           type: 'object',
           properties: {
             desc: { type: 'string', description: 'Item name, readable (expand obvious abbreviations, e.g. "KS PAPER TWL" → "Kirkland paper towels")' },
-            amount: { type: 'number', description: 'What was actually paid for this item AFTER any discount on it' },
-            discount: { type: 'number', description: 'Discount taken off this item, 0 if none. If the receipt prints the already-discounted price with a "saving/you saved" note, the amount is that printed price and discount is 0.' },
+            price: { type: 'number', description: 'The price printed on the item\'s own line, before any discount line that goes with it' },
+            amount: { type: 'number', description: 'What was actually paid for this item AFTER any discount on it (price minus discount)' },
+            discount: { type: 'number', description: 'Discount taken off this item, 0 if none. Costco prints coupons as their own minus line after the item: "0000406041 /8372900 5.00-" (coupon / item number) or "0000406385 /MULTIPLE 4.00-" (the item above it, or the item number it names). Every such line is a discount on its item. If the receipt prints the already-discounted price with a "saving/you saved" note, the amount is that printed price and discount is 0.' },
             categoryId: { type: 'string', description: 'Best matching expense category id from the list' },
             food: { type: 'boolean', description: 'true for food and grocery items (produce, meat, dairy, bakery, pantry, drinks, frozen); false for everything else (household, toiletries, clothes, deposits, bags, gift cards)' },
             name: { type: 'string', description: 'Food only: generic product name without brand, store codes or sizes, so the same product matches across stores and visits — e.g. "Bananas", "Milk 2%", "Eggs, large", "Chicken thighs, boneless", "Bread, whole wheat", "Basmati rice"' },
@@ -99,7 +100,7 @@ const RECEIPT_TOOL = {
             group: { type: 'string', enum: ['fruit', 'veg', 'meat', 'fish', 'dairy', 'bakery', 'pantry', 'drinks', 'frozen'], description: 'Food only: fruit/veg = fresh produce; dairy includes eggs; bakery includes cereal, pasta, rice, flour; pantry = everything else shelf-stable' },
             statcan: { type: 'string', description: 'Food only: the exact name from the Statistics Canada product list when it is the same kind of product (size may differ), else empty' },
           },
-          required: ['desc', 'amount', 'categoryId', 'food'],
+          required: ['desc', 'price', 'amount', 'categoryId', 'food'],
         },
       },
     },
@@ -128,7 +129,7 @@ export async function readReceipt(S, { file, pdf, text }) {
   if (!r?.items) throw new Error('Claude could not read this receipt.');
   const ids = new Set(cats.map(c => c.id));
   const scSet = new Set(sc);
-  r.items = r.items.filter(i => +i.amount).map(i => ({ desc: i.desc, amount: M.round2(+i.amount), ...(+i.discount ? { discount: M.round2(+i.discount) } : {}), categoryId: ids.has(i.categoryId) ? i.categoryId : '', how: 'ai',
+  r.items = r.items.filter(i => +i.amount || +i.price).map(i => ({ desc: i.desc, amount: M.round2(+i.amount || +i.price), ...(+i.price ? { price: M.round2(+i.price) } : {}), ...(+i.discount ? { discount: M.round2(+i.discount) } : {}), categoryId: ids.has(i.categoryId) ? i.categoryId : '', how: 'ai',
     ...(i.food && i.name ? { pb: { name: String(i.name).trim(), qty: +i.qty || 1, unit: i.unit || 'each', group: PB.GROUPS[i.group] ? i.group : 'pantry', ...(scSet.has(i.statcan) ? { statcan: i.statcan } : {}) } } : {}) }));
   return r;
 }
