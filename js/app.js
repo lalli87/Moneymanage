@@ -1762,7 +1762,9 @@ function importReview(ctx) {
     for (const r of all) {
       if (r.on || r.dup?.reason !== 'existing') continue;
       const t = M.get(S, 'transactions', r.dup.txnId); if (!t) continue;
-      r.txnId = t.id; const before = JSON.stringify(t.posted || {}); RC.setPosted(t, r.accountId, r.posted || r.date);
+      r.txnId = t.id;
+      if (!r.stmt && t.checked?.[r.accountId]) continue;   // its posting date came from a real statement: a plain CSV doesn't change it
+      const before = JSON.stringify(t.posted || {}); RC.setPosted(t, r.accountId, r.posted || r.date);
       if (JSON.stringify(t.posted || {}) !== before) M.put(S, 'transactions', t);
     }
     for (const r of rows) {
