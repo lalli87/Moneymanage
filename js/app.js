@@ -433,7 +433,7 @@ function viewAccounts() {
 // MoneyBook's Google app ID (identifies the app to Google — not a password or secret). Built in so any
 // device can just "Sign in with Google".
 const DEFAULT_CLIENT_ID = '722129310507-76tm17i5h6hshidt7siftlrggthrk4ed.apps.googleusercontent.com';
-const APP_VERSION = '2027.01.01';
+const APP_VERSION = '2027.01.01b';
 function viewMore() {
   const item = (act, icon, t, sub = '') => `<div class="li" data-act="${act}"><span style="font-size:20px">${icon}</span><div class="grow">${t}${sub ? `<small>${sub}</small>` : ''}</div><span class="chev">›</span></div>`;
   const nm = M.live(S, 'mortgages').length, nr = M.live(S, 'recurring').length, nl = M.live(S, 'rules').length;
@@ -454,6 +454,7 @@ function viewMore() {
     ${item('exportTxns', '📤', 'Export transactions (Excel / CSV)', 'One account or all, by statement period — to compare with your bank or card statement')}
     ${item('importStatement', '📥', 'Import statement, CSV or screenshots', 'PDF statements, bank CSV files, banking-app screenshots')}
     ${item('dupScan', '🧹', 'Find duplicate entries', 'Clean up anything recorded twice')}
+    ${item('tickScan', '☑️', 'Check old statement ticks', 'Find ticks that came from a mid-month import')}
   </div><div class="menu">
     ${item('syncScreen', '☁️', 'Google Drive sync & backup', L.lastSync ? 'Last sync ' + new Date(L.lastSync).toLocaleString('en-CA') : 'Not set up')}
     ${item('settings', '⚙️', 'Settings & reminders')}
@@ -1600,6 +1601,9 @@ function importStatement() {
 const FIXES = new Set(['scheduled', 'amount', 'elsewhere']);
 function importReview(ctx) {
   const st = { flip: false, rows: [] };
+  // A statement has a closing date; anything else is a mid-month import, which never ticks entries off.
+  for (const b of ctx.batches) { b.closes = (b.kind !== 'image' && (b.meta?.statementDate || b.meta?.periodEnd)) || ''; b.asStmt = !!b.closes; }
+  const closesOn = b => (b.asStmt && b.closes) || undefined;
   const accFor = (b, r) => (b.sectionAcc && r.section && b.sectionAcc[r.section]) || b.accountId;
   // First day of the statement period: from the statement itself, else the day after this card's previous statement.
   function periodFrom(b, acc, to) {
@@ -1614,7 +1618,7 @@ function importReview(ctx) {
     ctx.batches.forEach((b, bi) => {
       const parsed = b.kind === 'csv' ? I.parseCsvRows(b.table, I.accountKind(S, b.accountId), b.name).rows : b.rows.map(r => ({ ...r }));
       for (const r of parsed) {
-        r.bi = bi; r.accountId = accFor(b, r); r.stmt = b.meta?.statementDate || b.meta?.periodEnd || undefined;
+        r.bi = bi; r.accountId = accFor(b, r); r.stmt = closesOn(b);
         r.from = periodFrom(b, r.accountId, r.stmt) || undefined;
         r.dir = I.resolveDir(r, I.accountKind(S, r.accountId), b.meta?.kind);
         if (st.flip) r.dir = r.dir === 'out' ? 'in' : 'out';
@@ -1686,10 +1690,12 @@ function importReview(ctx) {
     const multi = new Set(rows.map(r => r.accountId)).size > 1;
     const body = openSheet('Review import', `
       ${ctx.batches.map((b, bi) => `<div class="card" style="margin-bottom:8px">
-        <small>${b.kind === 'pdf' ? '📄' : b.kind === 'csv' ? '📊' : '📱'} ${esc(b.name)}${b.meta?.statementDate ? ` · statement ${b.meta.statementDate}` : ''}${b.meta?.dueDate ? ` · due ${b.meta.dueDate}` : ''}</small>
+        <small>${b.kind === 'pdf' ? '📄' : b.kind === 'csv' ? '📊' : '📱'} ${esc(b.name)}${b.asStmt && b.meta?.dueDate ? ` · due ${b.meta.dueDate}` : ''}</small>
         ${b.sectionAcc ? Object.keys(b.sectionAcc).map(s => `<label>“${esc(s)}” goes to<select data-b="${bi}" data-sec="${esc(s)}">${accountOptions(b.sectionAcc[s], { allowEmpty: true })}</select></label>`).join('')
           : `<label style="margin:4px 0 0">Account<select data-b="${bi}">${accountOptions(b.accountId)}</select></label>`}
         ${b.how === 'number' ? `<small>Matched by card/account number.</small>` : b.how === 'signature' ? '<small>Matched from a previous import of this file type.</small>' : b.endings?.length ? `<small>Number ending ${esc(b.endings.join(', '))} — saved to the account you pick, so next time it's automatic.</small>` : ''}
+        ${b.kind === 'image' ? '<small>Mid-month import (screenshot) — adds transactions only.</small>' : `<label style="margin:8px 0 4px">This file is<select data-kind="${bi}"><option value="stmt" ${b.asStmt ? 'selected' : ''}>A statement${b.asStmt && b.closes ? `, closes ${b.closes}` : ''}</option><option value="mid" ${b.asStmt ? '' : 'selected'}>A mid-month import</option></select></label>
+        ${b.asStmt ? `<label style="margin:4px 0 0">Closing date<input type="date" data-closes="${bi}" value="${b.closes}"></label><small>Checked against MoneyBook after importing, then ticked off.</small>` : '<small>Adds transactions only. They are ticked off when the real statement is imported.</small>'}`}
       </div>`).join('')}
       <div class="hint">${rows.length} found · <b>${dups} duplicate${dups === 1 ? '' : 's'}</b> unticked${upd ? ` · <b>${upd} will correct what's already in MoneyBook</b> (wrong card, amount or a scheduled entry)` : ''}${rows.some(r => r.pending) ? ' · pending items unticked' : ''} · ${sel.length} selected.</div>
       ${ctx.notes.map(n => `<div class="hint">⚠️ ${esc(n)}</div>`).join('')}
@@ -1701,6 +1707,8 @@ function importReview(ctx) {
       if (s.dataset.sec) b.sectionAcc[s.dataset.sec] = e.target.value; else { b.accountId = e.target.value; b.how = null; L.lastImportAccount = b.accountId; saveLocal(); }
       build(); render();
     }));
+    body.querySelectorAll('[data-kind]').forEach(s => (s.onchange = () => { ctx.batches[+s.dataset.kind].asStmt = s.value === 'stmt'; build(); render(); }));
+    body.querySelectorAll('[data-closes]').forEach(s => (s.onchange = () => { ctx.batches[+s.dataset.closes].closes = s.value; build(); render(); }));
     body.querySelector('#all').onclick = () => { rows.forEach(r => (r.on = !!r.accountId)); render(); };
     body.querySelector('#nodup').onclick = () => { rows.forEach(r => r.dup && !FIXES.has(r.dup.reason) && (r.on = false)); render(); };
     body.querySelector('#flip').onclick = () => { st.flip = !st.flip; build(); render(); };
@@ -1751,6 +1759,8 @@ function importReview(ctx) {
   function doImport(all) {
     const rows = all.filter(r => r.on);
     if (!rows.length && !all.some(r => r.dup?.txnId)) return toast('Nothing selected');
+    const undated = ctx.batches.find(b => b.asStmt && !b.closes);
+    if (undated) return toast(`Enter the closing date of ${undated.name}, or choose “A mid-month import”`, 4500);
     const noAcc = rows.filter(r => !FIXES.has(r.dup?.reason) && r.type === 'transfer' && !r.other);
     if (noAcc.length) return toast(`Pick the other account for ${noAcc.length} transfer${noAcc.length > 1 ? 's' : ''} (e.g. which bank paid the card)`, 4500);
     const linkOf = r => (linkable(r) && r.link) ? refundOptions(r, all.indexOf(r), all).find(o => o.key === r.link) : null;
@@ -1803,28 +1813,34 @@ function importReview(ctx) {
       const nums = I.accountEndings(a);
       if (b.endings?.length && b.endings.length <= 3 && b.how !== 'number') a.numbers = [...new Set([...nums, ...b.endings])].join(', ');
       if (b.sig && !(a.importSigs || []).includes(b.sig)) a.importSigs = [...(a.importSigs || []), b.sig];
-      const mt = b.meta;
-      if (mt?.kind === 'card' && mt.statementDate) {
-        upsertCycle(a, { statementDate: mt.statementDate, dueDate: mt.dueDate, balanceDue: mt.balanceDue ?? mt.newBalance, newBalance: mt.newBalance, minPayment: mt.minPayment });
+      const mt = b.meta || {};
+      if (closesOn(b) && I.accountKind(S, a.id) === 'card') {
+        upsertCycle(a, { statementDate: b.closes, dueDate: mt.dueDate, balanceDue: mt.balanceDue ?? mt.newBalance, newBalance: mt.newBalance, minPayment: mt.minPayment });
         if (mt.periodStart) upsertCycle(a, { statementDate: M.addDays(mt.periodStart, -1) });
       }
       if (mt?.plans?.length) { const by = new Map((a.plans || []).map(p => [p.start + '|' + p.original, p])); mt.plans.forEach(p => by.set(p.start + '|' + p.original, p)); a.plans = [...by.values()]; }
       M.put(S, 'accounts', a);
     }
+    // Mid-month files: remember that the bank listed these entries, without ticking them off.
+    for (const r of all) {
+      const b = ctx.batches[r.bi], t = r.txnId && M.get(S, 'transactions', r.txnId);
+      if (!t || closesOn(b) || b.kind === 'image' || t.checked?.[r.accountId] || t.seen?.[r.accountId]) continue;
+      RC.setSeen(t, r.accountId, r.posted || r.date); M.put(S, 'transactions', t);
+    }
     commit(); toast(`Imported ${n} transaction${n === 1 ? '' : 's'}${mv ? `, moved ${mv} from the wrong account` : ''}${u ? `, corrected ${u}` : ''}${lk ? `, linked ${lk} refund${lk === 1 ? '' : 's'} to the purchase` : ''}`);
-    // Then check each statement against the app (not for screenshots — those are usually partial lists).
+    // Then check each statement against the app (not mid-month imports — those are partial lists).
     const checks = [];
     ctx.batches.forEach((b, bi) => {
-      if (b.kind === 'image') return;
+      if (!closesOn(b)) return;
       const byAcc = {}; all.filter(r => r.bi === bi && r.accountId).forEach(r => (byAcc[r.accountId] = byAcc[r.accountId] || []).push(r));
       for (const [acc, rs] of Object.entries(byAcc)) {
         const mt = b.meta || {}, dates = rs.map(r => r.date).sort(), single = Object.keys(byAcc).length === 1;
         const a = M.get(S, 'accounts', acc), kind = X.accountKind(S, acc);
-        const to = mt.statementDate || mt.periodEnd || dates[dates.length - 1];
+        const to = b.closes;
         const prevStmt = (a?.cycles || []).map(c => c.statementDate).filter(d => d && d < to).sort().pop();
         const from = mt.periodStart || (prevStmt && M.addDays(prevStmt, 1) >= M.addDays(to, -40) ? M.addDays(prevStmt, 1) : dates[0]);
         const stmtDates = {}; rs.forEach(r => { if (r.txnId) stmtDates[r.txnId] = { date: r.date, posted: r.posted || r.date }; });
-        checks.push({ accountId: acc, from, to, stmt: to, dated: !!(mt.statementDate || mt.periodEnd), file: b.name, onStatement: new Set(rs.map(r => r.txnId).filter(Boolean)), stmtDates, rows: rs.length,
+        checks.push({ accountId: acc, from, to, stmt: to, file: b.name, onStatement: new Set(rs.map(r => r.txnId).filter(Boolean)), stmtDates, rows: rs.length,
           stmtBalance: single ? RC.appSign(kind, kind === 'card' ? mt.newBalance : (mt.closingBalance ?? mt.newBalance)) : null,
           stmtPrev: single ? RC.appSign(kind, mt.prevBalance) : null, kind });
       }
@@ -1912,10 +1928,8 @@ function statementCheck(checks, idx) {
   });
   body.querySelector('#done').onclick = () => {
     for (const t of res.matched) {
-      // Only a real statement date ticks an entry off; a file without one just records that the bank listed it.
-      if (c.dated ? t.checked?.[acc] === c.stmt : t.checked?.[acc] || t.seen?.[acc]) continue;
-      if (c.dated) RC.setChecked(t, acc, c.stmt); else RC.setSeen(t, acc, c.stmt);
-      RC.setCarry(t, acc, null); M.put(S, 'transactions', t);
+      if (t.checked?.[acc] === c.stmt) continue;
+      RC.setChecked(t, acc, c.stmt); RC.setCarry(t, acc, null); M.put(S, 'transactions', t);
     }
     commit();
     if (idx + 1 < checks.length) return statementCheck(checks, idx + 1);
@@ -2341,6 +2355,29 @@ function dupScan() {
   const drop = g => g.slice(1).forEach(t => M.remove(S, 'transactions', t.id));
   body.querySelectorAll('[data-g]').forEach(b => (b.onclick = () => { drop(groups[+b.dataset.g]); commit(); dupScan(); }));
   body.querySelector('#all')?.addEventListener('click', () => { if (confirm(`Remove ${extra} duplicate entries?`)) { groups.forEach(drop); commit(); dupScan(); toast('Duplicates removed'); } });
+}
+
+// ---------- clean up ticks that older versions made from files with no closing date ----------
+function tickScan(off = new Set(), seenKeys = null) {
+  const groups = RC.strayTicks(S);
+  if (!seenKeys) groups.forEach(g => g.sure || off.add(g.key));   // nothing to compare with: listed, but not preselected
+  const on = groups.filter(g => !off.has(g.key)), n = on.reduce((k, g) => k + g.txns.length, 0);
+  const body = openSheet('Check old statement ticks', `
+    <div class="hint">These card entries are ticked with a date that isn't one of the card's statement dates, usually from a mid-month CSV. Clearing a tick keeps the entry and only lets the real statement tick it off. <b>Nothing changes until you press Clear.</b></div>
+    ${groups.map(g => `<div class="card" style="margin-bottom:8px"><label class="check" style="margin:0"><input type="checkbox" data-tk="${esc(g.key)}" ${off.has(g.key) ? '' : 'checked'}> <b>${esc(M.accName(S, g.accountId))}</b>, ticked ${g.tick} (${g.txns.length})</label>
+      ${g.sure ? '' : '<small>⚠️ No earlier statement on record for this card, so this may be a real statement date. Check before clearing.</small>'}
+      <div class="list" style="margin-top:6px">${g.txns.map(t => `<div class="li"><div class="grow">${esc(t.note || txLabel(t))}<small>${t.date}</small></div><b>${fmt(t.amount)}</b></div>`).join('')}</div></div>`).join('') || '<div class="empty">No wrong ticks found 🎉</div>'}
+    ${groups.length ? `<div class="sticky-bar"><button class="primary" id="clr" style="width:100%" ${n ? '' : 'disabled'}>Clear ${n} tick${n === 1 ? '' : 's'}</button></div>` : ''}`);
+  body.querySelectorAll('[data-tk]').forEach(el => (el.onchange = () => {
+    if (el.checked) off.delete(el.dataset.tk); else off.add(el.dataset.tk);
+    const top = body.scrollTop; tickScan(off, true); body.scrollTop = top;
+  }));
+  body.querySelector('#clr')?.addEventListener('click', () => {
+    if (!confirm(`Clear ${n} tick${n === 1 ? '' : 's'}? The entries stay.`)) return;
+    const done = on.flatMap(g => g.txns.map(t => ({ id: t.id, acc: g.accountId, tick: g.tick, seen: t.seen?.[g.accountId] })));
+    const apply = undo => { for (const x of done) { const t = M.get(S, 'transactions', x.id); if (!t) continue; RC.setChecked(t, x.acc, undo ? x.tick : null); RC.setSeen(t, x.acc, undo ? x.seen : x.seen || x.tick); M.put(S, 'transactions', t); } commit(); tickScan(); };
+    apply(false); toast(`${n} tick${n === 1 ? '' : 's'} cleared · tap to undo`, 6000, () => apply(true));
+  });
 }
 
 // ---------- 60-day cash-flow forecast ----------
@@ -2946,7 +2983,7 @@ const actions = {
   welcomeSignIn: async () => { L.clientId = DEFAULT_CLIENT_ID; saveLocal(); await doSync(true).catch(() => {}); if (L.lastSync) L.welcomeDone = true; else delete L.clientId; saveLocal(); render(); },
   welcomeFresh: () => { L.welcomeDone = true; saveLocal(); render(); },
   catPackReview: () => { catPackDone(); suggestedCategories('expense'); }, catPackDismiss: () => { catPackDone(); render(); },
-  receiptRules, syncScreen, settings, importStatement, dupScan, suggestions, forceUpdate, aiScreen, askScreen, forecast: forecastScreen, budgets: budgetsScreen, priceBook: () => priceBook(), owedScreen: () => owedScreen(), exportTxns: () => exportScreen(), gotPaid: el => gotPaid(el.dataset.id), taxReports: () => taxReports(), lockSettings, backupsScreen,
+  receiptRules, syncScreen, settings, importStatement, dupScan, tickScan: () => tickScan(), suggestions, forceUpdate, aiScreen, askScreen, forecast: forecastScreen, budgets: budgetsScreen, priceBook: () => priceBook(), owedScreen: () => owedScreen(), exportTxns: () => exportScreen(), gotPaid: el => gotPaid(el.dataset.id), taxReports: () => taxReports(), lockSettings, backupsScreen,
   payCard: el => { const id = el.dataset.id; editTxn(null, { type: 'transfer', amount: +el.dataset.amt || '', accountId: I.usualPayer(S, id) || defaultAccount(), toAccountId: id, note: 'Card payment' }); },
   addBill: el => { const r = M.get(S, 'recurring', el.dataset.id); if (r) editTxn(null, { ...r.template, date: el.dataset.date <= today() ? el.dataset.date : today() }); },
   skipBill: el => { const r = M.get(S, 'recurring', el.dataset.id); if (r) { r.dismissed = [...(r.dismissed || []), el.dataset.date].slice(-12); M.put(S, 'recurring', r); commit(); toast('Skipped this time'); } },
