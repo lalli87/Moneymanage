@@ -433,7 +433,7 @@ function viewAccounts() {
 // MoneyBook's Google app ID (identifies the app to Google — not a password or secret). Built in so any
 // device can just "Sign in with Google".
 const DEFAULT_CLIENT_ID = '722129310507-76tm17i5h6hshidt7siftlrggthrk4ed.apps.googleusercontent.com';
-const APP_VERSION = '2026.12.19';
+const APP_VERSION = '2027.01.01';
 function viewMore() {
   const item = (act, icon, t, sub = '') => `<div class="li" data-act="${act}"><span style="font-size:20px">${icon}</span><div class="grow">${t}${sub ? `<small>${sub}</small>` : ''}</div><span class="chev">›</span></div>`;
   const nm = M.live(S, 'mortgages').length, nr = M.live(S, 'recurring').length, nl = M.live(S, 'rules').length;
@@ -992,7 +992,7 @@ function editTxn(t, preset = {}, { returnTo } = {}) {
     if (t.type === 'expense' && rec.note) R.learn(S, rec.note, rec.accountId, rec.categoryId);
     const repeat = isNew && f.repeat.value;
     if (repeat) {
-      const { id, date, posted, checked, carry, ...template } = rec;
+      const { id, date, posted, checked, seen, carry, ...template } = rec;
       const r = { id: M.uid(), freq: repeat, interval: 1, startDate: date, template };
       M.put(S, 'recurring', r);
       M.materialize(S);
@@ -1663,8 +1663,9 @@ function importReview(ctx) {
       const left = M.round2(c.left - (claimed['txn:' + c.t.id] || 0)); if (left <= 0.004) continue;
       out.push({ key: 'txn:' + c.t.id, label: c.t.note || txLabel(c.t), date: c.t.date, amount: +c.t.amount, left, same, cat: c.t.categoryId });
     }
-    // same store, then enough left to cover it, then the closest date
-    return out.sort((a, b) => (b.same - a.same) || ((b.left >= r.amount - 0.004) - (a.left >= r.amount - 0.004)) || b.date.localeCompare(a.date)).slice(0, 8);
+    // same store, then the exact amount, then enough left to cover it, then the closest date
+    const exact = o => Math.abs(o.left - r.amount) < 0.005;
+    return out.sort((a, b) => (b.same - a.same) || (exact(b) - exact(a)) || ((b.left >= r.amount - 0.004) - (a.left >= r.amount - 0.004)) || b.date.localeCompare(a.date)).slice(0, 8);
   }
   function suggestRefundLinks(rows) {
     rows.forEach((r, i) => {
@@ -1761,7 +1762,9 @@ function importReview(ctx) {
     for (const r of all) {
       if (r.on || r.dup?.reason !== 'existing') continue;
       const t = M.get(S, 'transactions', r.dup.txnId); if (!t) continue;
-      r.txnId = t.id; const before = JSON.stringify(t.posted || {}); RC.setPosted(t, r.accountId, r.posted || r.date);
+      r.txnId = t.id;
+      if (!r.stmt && t.checked?.[r.accountId]) continue;   // its posting date came from a real statement: a plain CSV doesn't change it
+      const before = JSON.stringify(t.posted || {}); RC.setPosted(t, r.accountId, r.posted || r.date);
       if (JSON.stringify(t.posted || {}) !== before) M.put(S, 'transactions', t);
     }
     for (const r of rows) {
@@ -1821,7 +1824,7 @@ function importReview(ctx) {
         const prevStmt = (a?.cycles || []).map(c => c.statementDate).filter(d => d && d < to).sort().pop();
         const from = mt.periodStart || (prevStmt && M.addDays(prevStmt, 1) >= M.addDays(to, -40) ? M.addDays(prevStmt, 1) : dates[0]);
         const stmtDates = {}; rs.forEach(r => { if (r.txnId) stmtDates[r.txnId] = { date: r.date, posted: r.posted || r.date }; });
-        checks.push({ accountId: acc, from, to, stmt: to, file: b.name, onStatement: new Set(rs.map(r => r.txnId).filter(Boolean)), stmtDates, rows: rs.length,
+        checks.push({ accountId: acc, from, to, stmt: to, dated: !!(mt.statementDate || mt.periodEnd), file: b.name, onStatement: new Set(rs.map(r => r.txnId).filter(Boolean)), stmtDates, rows: rs.length,
           stmtBalance: single ? RC.appSign(kind, kind === 'card' ? mt.newBalance : (mt.closingBalance ?? mt.newBalance)) : null,
           stmtPrev: single ? RC.appSign(kind, mt.prevBalance) : null, kind });
       }
@@ -1850,7 +1853,7 @@ function statementCheck(checks, idx) {
   const others = M.live(S, 'accounts').filter(a => a.id !== acc && !a.mortgageAccount);
   // Same amount on another account's statement (or already ticked there) → likely charged on that card, or entered twice.
   const twinElsewhere = t => t.type === 'transfer' ? null : M.live(S, 'transactions').find(o => o.id !== t.id && o.type === t.type && o.accountId !== acc &&
-    Math.abs(+o.amount - +t.amount) < 0.005 && Math.abs(M.parseYmd(o.date) - M.parseYmd(t.date)) / 864e5 <= 5 && (o.imported || o.checked?.[o.accountId]));
+    Math.abs(+o.amount - +t.amount) < 0.005 && Math.abs(M.parseYmd(o.date) - M.parseYmd(t.date)) / 864e5 <= 5 && (o.imported || o.checked?.[o.accountId] || o.seen?.[o.accountId]));
   const appOnly = res.appOnly.map(({ t, carried, late }) => { const tw = twinElsewhere(t); return `<div class="li" style="flex-wrap:wrap" data-ao="${t.id}">
       <div class="grow">${esc(t.note || txLabel(t))}<small>${t.date}${t.posted?.[acc] ? ` · posted ${t.posted[acc]}` : ''} · ${txLabel(t)}</small></div><b class="${t.type === 'income' ? 'inc' : 'exp'}">${fmt(t.amount)}</b>
       <div style="flex-basis:100%"><small class="sub2">${carried ? '⏳ Kept from the last statement and still not posted.' : late ? '⏳ Bought near the closing date — probably on the next statement.' : tw ? `💳 The same amount is on <b>${esc(M.accName(S, tw.accountId))}</b> (${tw.date}, ${esc(tw.note || '')}) — charged on that card? If it's already there, delete this one; otherwise move it.` : 'Not on this statement: wrong account, entered twice, or never charged? Until it is sorted out it throws off this balance and every later one.'}</small>
@@ -1908,7 +1911,12 @@ function statementCheck(checks, idx) {
     commit(); toast(`${n} date${n === 1 ? '' : 's'} now match the statement`); statementCheck(checks, idx);
   });
   body.querySelector('#done').onclick = () => {
-    for (const t of res.matched) { if (t.checked?.[acc] !== c.stmt) { RC.setChecked(t, acc, c.stmt); RC.setCarry(t, acc, null); M.put(S, 'transactions', t); } }
+    for (const t of res.matched) {
+      // Only a real statement date ticks an entry off; a file without one just records that the bank listed it.
+      if (c.dated ? t.checked?.[acc] === c.stmt : t.checked?.[acc] || t.seen?.[acc]) continue;
+      if (c.dated) RC.setChecked(t, acc, c.stmt); else RC.setSeen(t, acc, c.stmt);
+      RC.setCarry(t, acc, null); M.put(S, 'transactions', t);
+    }
     commit();
     if (idx + 1 < checks.length) return statementCheck(checks, idx + 1);
     closeSheet(); buzz('success');
