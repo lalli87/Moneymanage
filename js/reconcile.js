@@ -40,5 +40,23 @@ export function check(S, ctx) {
 }
 // "Posts on the next statement": count it on this account from the day after closing, and expect it next time.
 export function keepForNext(t, acc, ctx) { setPosted(t, acc, M.addDays(ctx.to, 1)); setCarry(t, acc, ctx.stmt); }
+// Card ticks whose date isn't one of the card's known statement dates: made by older versions from files with no
+// closing date (the last transaction's date was used). Grouped by card and date. `sure` is false when the card has
+// no statement on record from before that date, so there is nothing to compare it with.
+export function strayTicks(S) {
+  const out = new Map();
+  for (const a of M.live(S, 'accounts')) {
+    if (M.get(S, 'groups', a.groupId)?.kind !== 'card') continue;
+    const known = new Set((a.cycles || []).map(c => c.statementDate)), real = (a.cycles || []).filter(c => !c.auto).map(c => c.statementDate).sort();
+    for (const t of M.live(S, 'transactions')) {
+      const tick = t.checked?.[a.id]; if (!tick || known.has(tick)) continue;
+      const k = a.id + '|' + tick;
+      if (!out.has(k)) out.set(k, { key: k, accountId: a.id, tick, sure: !!real.length && real[0] < tick, txns: [] });
+      out.get(k).txns.push(t);
+    }
+  }
+  const list = [...out.values()]; list.forEach(g => g.txns.sort((x, y) => x.date.localeCompare(y.date)));
+  return list.sort((x, y) => y.tick.localeCompare(x.tick));
+}
 // Statement balance in the app's sign: cards and loans owe (negative), bank accounts hold (positive).
 export function appSign(kind, v) { return v == null ? null : (kind === 'card' || kind === 'liability' ? -v : v); }
