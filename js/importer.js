@@ -479,14 +479,25 @@ function touches(t, accountId, dir) {
 export function markDuplicates(S, rows, { stmt } = {}) {
   const pool = live(S, 'transactions').filter(t => t.date <= addDays(todayStr(), 3));
   const used = new Set();
+  // A tick is another statement's only if that statement closed before this one's period (or after this one closed).
+  // A tick dated inside this period came from a partial file (e.g. a mid-cycle CSV, stamped with its last
+  // transaction's date), and a file with no statement date can overlap any statement. Those entries still count,
+  // but only on (nearly) the same day, so a repeat of the same amount isn't taken for the ticked one.
+  const tickBlocks = (t, acc, r) => {
+    const tick = t.checked?.[acc], st = r.stmt || stmt;
+    if (!tick || tick === st) return false;
+    if (st && !(tick < st && tick >= (r.from || addDays(st, -25)))) return true;
+    const days = [t.date, t.posted?.[acc]].filter(Boolean).flatMap(a => [r.date, r.posted].filter(Boolean).map(b => dayDiff(a, b)));
+    return Math.min(...days) > 2;
+  };
   // Already ticked off on another statement of this account → can't be on this one too.
   // Also: already posted on this account before this statement's period, or bought well before the period
   // (more than a few days before it started) and not carried over → it belongs to an earlier statement.
   // Without this, a monthly bill (same amount, similar name, 30 days later) grabbed last month's entry
   // and moved its posting date into this statement.
   const takenElsewhere = (t, acc, r) => {
-    if (t.checked?.[acc] && t.checked[acc] !== (r?.stmt || stmt)) return true;
-    const from = r?.from; if (!from || t.carry?.[acc]) return false;
+    if (tickBlocks(t, acc, r)) return true;
+    const from = r.from; if (!from || t.carry?.[acc]) return false;
     if (t.posted?.[acc] && t.posted[acc] >= t.date && t.posted[acc] < from) return true;
     return t.date < addDays(from, -3);
   };
@@ -522,7 +533,7 @@ export function markDuplicates(S, rows, { stmt } = {}) {
     if (r.dup) continue;
     // Same purchase, different amount on this account (tip added, currency rounding): update it.
     for (const t of pool) {
-      if (used.has(t.id) || !touches(t, r.accountId, r.dir) || takenElsewhere(t, r.accountId, r) || t.recurringId) continue;
+      if (used.has(t.id) || !touches(t, r.accountId, r.dir) || (t.checked?.[r.accountId] && t.checked[r.accountId] !== (r.stmt || stmt)) || takenElsewhere(t, r.accountId, r) || t.recurringId) continue;
       const diff = Math.abs(+t.amount - r.amount);
       if (diff < 0.005 || diff > Math.max(5, r.amount * 0.3) || dayDiff(t.date, r.date) > 4 || !similar(t.note || '', r.desc)) continue;
       used.add(t.id); r.dup = { reason: 'amount', txnId: t.id }; break;
@@ -532,7 +543,7 @@ export function markDuplicates(S, rows, { stmt } = {}) {
     let alt = null, altScore = -1;
     for (const t of pool) {
       if (used.has(t.id) || Math.abs(+t.amount - r.amount) > 0.005 || t.type === 'transfer') continue;
-      const acc = t.accountId; if (!acc || acc === r.accountId || t.checked?.[acc]) continue;
+      const acc = t.accountId; if (!acc || acc === r.accountId || t.checked?.[acc] || t.seen?.[acc]) continue;
       if ((r.dir === 'out') !== (t.type === 'expense' || t.type === 'mortgage')) continue;
       const dd = dayDiff(t.date, r.date); if (dd > 7) continue;
       const sim = similar(t.note || '', r.desc); if (dd > 2 && !sim) continue;

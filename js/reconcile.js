@@ -2,6 +2,7 @@
 // period with what the statement lists, and with the statement's closing balance.
 //   t.posted  = { [accountId]: 'YYYY-MM-DD' }  day it posted to that account (from the statement); t.date stays the purchase day
 //   t.checked = { [accountId]: statementDate } ticked off on that statement
+//   t.seen    = { [accountId]: date } matched in a file with no statement date (e.g. a CSV) — not a statement tick
 //   t.carry   = { [accountId]: statementDate } wasn't on that statement; expected on a later one
 import * as M from './model.js';
 
@@ -12,6 +13,7 @@ export const signedFor = (t, acc) => ((t.type === 'income' && t.accountId === ac
 const mapSet = (t, k, acc, v) => { const m = { ...(t[k] || {}) }; if (v == null) delete m[acc]; else m[acc] = v; t[k] = Object.keys(m).length ? m : undefined; };
 export const setPosted = (t, acc, d) => mapSet(t, 'posted', acc, d && d !== t.date ? d : null);
 export const setChecked = (t, acc, stmt) => mapSet(t, 'checked', acc, stmt);
+export const setSeen = (t, acc, d) => mapSet(t, 'seen', acc, d);
 export const setCarry = (t, acc, stmt) => mapSet(t, 'carry', acc, stmt);
 
 // ctx: { accountId, from, to, stmt, onStatement: Set of txn ids the statement lists, stmtBalance (app sign) | null, stmtPrev | null }
